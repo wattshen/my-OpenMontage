@@ -11,7 +11,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["id", "source", "in_seconds", "out_seconds"],
+        "required": ["id", "in_seconds", "out_seconds"],
         "properties": {
           "id": { "type": "string" },
           "source": { "type": "string", "description": "Source file path or asset-manifest ID" },
@@ -137,7 +137,7 @@
           },
           "reason": { "type": "string" }
         },
-        "additionalProperties": false
+        "additionalProperties": true
       }
     },
     "overlays": {
@@ -338,6 +338,21 @@
       "additionalProperties": false
     },
     "metadata": { "type": "object" }
+    ,
+    "captions": {
+      "type": "array",
+      "description": "Word-level caption timing from WhisperX transcription",
+      "items": {
+        "type": "object",
+        "required": ["word", "startMs", "endMs"],
+        "properties": {
+          "word": { "type": "string" },
+          "startMs": { "type": "number", "minimum": 0 },
+          "endMs": { "type": "number", "minimum": 0 }
+        },
+        "additionalProperties": false
+      }
+    }
   },
   "additionalProperties": false
 }
