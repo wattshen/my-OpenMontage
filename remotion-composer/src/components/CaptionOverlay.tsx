@@ -43,6 +43,8 @@ type CaptionOverlayProps = {
   boxStyle?: React.CSSProperties; textStyle?: React.CSSProperties;
   wordStyle?: React.CSSProperties; inactiveWordStyle?: React.CSSProperties;
   wordPop?: { scale: number; damping?: number; stiffness?: number };
+  // Hard cap per caption line. Longer tokens are split with proportional timing.
+  maxCharsPerLine?: number;
 };
 export type CaptionProps = Partial<CaptionOverlayProps>; // for compositions to forward
 
@@ -87,6 +89,23 @@ function buildPages(words: WordCaption[], wordsPerPage: number): CaptionPage[] {
   return pages;
 }
 
+function splitLongWords(words: WordCaption[], maxChars: number): WordCaption[] {
+  if (maxChars <= 0) return words;
+  return words.flatMap((w) => {
+    const chars = [...w.word];
+    if (chars.length <= maxChars) return [w];
+    const count = Math.ceil(chars.length / maxChars);
+    const size = Math.ceil(chars.length / count);
+    const span = (w.endMs - w.startMs) / count;
+    return Array.from({ length: count }, (_, i) => ({
+      ...w,
+      word: chars.slice(i * size, (i + 1) * size).join(""),
+      startMs: Math.round(w.startMs + span * i),
+      endMs: Math.round(w.startMs + span * (i + 1)),
+    })).filter((part) => part.word.length > 0);
+  });
+}
+
 const PageRenderer: React.FC<{
   page: CaptionPage;
   fontSize: number;
@@ -119,7 +138,11 @@ const PageRenderer: React.FC<{
         paddingBottom: bottomOffset,
       }}
     >
+      {/* Whiteboard themes force a handwriting font with a global !important
+          rule. Captions must stay in the plain UI font, so outrank it here. */}
+      <style>{`.om-caption, .om-caption * { font-family: ${fontFamily} !important; }`}</style>
       <div
+        className="om-caption"
         dir={direction}
         style={{
           direction,
@@ -190,10 +213,11 @@ export const CaptionOverlay: React.FC<CaptionOverlayProps> = ({
   wordSeparator = " ",
   direction = "auto",
   bottomOffset = 80,
+  maxCharsPerLine = 15,
   ...look
 }) => {
   const { fps } = useVideoConfig();
-  const pages = buildPages(words, wordsPerPage);
+  const pages = buildPages(splitLongWords(words, maxCharsPerLine), wordsPerPage);
   const resolvedDirection =
     direction === "auto" ? detectDirection(words) : direction;
 

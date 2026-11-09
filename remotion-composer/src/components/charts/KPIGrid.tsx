@@ -56,6 +56,7 @@ export const KPIGrid: React.FC<KPIGridProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps, durationInFrames } = useVideoConfig();
+  const vertical = height > width;
 
   const { cardWidth, cardHeight, cards } = kpiGridLayout({
     count: metrics.length,
@@ -88,11 +89,11 @@ export const KPIGrid: React.FC<KPIGridProps> = ({
         <div
           style={{
             position: "absolute",
-            top: 60,
+            top: vertical ? 120 : 60,
             left: 0,
             right: 0,
             textAlign: "center",
-            fontSize: 48,
+            fontSize: vertical ? 52 : 48,
             fontWeight: 700,
             color: textColor,
             fontFamily,
