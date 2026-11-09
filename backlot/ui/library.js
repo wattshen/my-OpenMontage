@@ -1,4 +1,4 @@
-import { el, fmtAgo, getJSON, subscribe, thumbURL } from "/ui/lib.js";
+import { el, fmtAgo, getJSON, pipelineLabel, stageLabel, statusLabel, subscribe, thumbURL } from "/ui/lib.js";
 
 const grid = document.getElementById("grid");
 const THEME_KEY = "backlot.theme";
@@ -15,8 +15,8 @@ function renderThemeToggle() {
   return el("button", {
     class: "theme-toggle",
     type: "button",
-    title: `Switch to ${next} theme`,
-    "aria-label": `Switch to ${next} theme`,
+    title: `切换到${next === "light" ? "浅色" : "深色"}主题`,
+    "aria-label": `切换到${next === "light" ? "浅色" : "深色"}主题`,
     "aria-pressed": currentTheme === "light" ? "true" : "false",
     onclick: () => {
       applyTheme(next);
@@ -35,7 +35,7 @@ function miniRail(states) {
     const cls = s.status === "completed" ? "d"
       : s.status === "in_progress" ? "a"
       : s.status === "awaiting_human" ? "w" : "";
-    rail.append(el("i", { class: cls, title: `${s.name}: ${s.status}` }));
+    rail.append(el("i", { class: cls, title: `${stageLabel(s.name)}：${statusLabel(s.status)}` }));
   }
   return rail;
 }
@@ -45,20 +45,20 @@ function card(p) {
   if (p.poster) {
     poster.append(el("img", { src: thumbURL(p.project_id, p.poster, 640), loading: "lazy", alt: "" }));
   } else {
-    poster.append(el("span", { class: "lp-txt" }, "NO MEDIA YET"));
+    poster.append(el("span", { class: "lp-txt" }, "暂无媒体"));
   }
   if (p.live && p.active_stage) {
     poster.append(el("span", { class: "lp-live" },
       el("span", { class: "dot" }),
-      p.awaiting_human ? "◈ AWAITING YOU" : `LIVE · ${p.active_stage.toUpperCase()}`));
+      p.awaiting_human ? "◈ 等待你审批" : `运行中 · ${stageLabel(p.active_stage)}`));
   } else if (p.awaiting_human) {
-    poster.append(el("span", { class: "lp-live" }, "◈ AWAITING YOU"));
+    poster.append(el("span", { class: "lp-live" }, "◈ 等待你审批"));
   }
 
   const meta = el("div", { class: "lb-meta" },
-    el("span", { class: "chip" }, p.pipeline_type || "unknown"),
-    p.scene_count ? el("span", { class: "chip" }, `${p.scene_count} scenes`) : null,
-    p.render_count ? el("span", { class: "chip" }, `${p.render_count} renders`) : null,
+    el("span", { class: "chip" }, pipelineLabel(p.pipeline_type)),
+    p.scene_count ? el("span", { class: "chip" }, `${p.scene_count} 个场景`) : null,
+    p.render_count ? el("span", { class: "chip" }, `${p.render_count} 个成片`) : null,
     el("span", { class: "when" }, fmtAgo(p.last_activity)),
   );
 
@@ -100,12 +100,12 @@ function seriesCard(name, members) {
   if (lead) {
     poster.append(el("img", { src: thumbURL(lead.project_id, lead.poster, 640), loading: "lazy", alt: "" }));
   } else {
-    poster.append(el("span", { class: "lp-txt" }, "NO MEDIA YET"));
+    poster.append(el("span", { class: "lp-txt" }, "暂无媒体"));
   }
   if (live || awaiting) {
     poster.append(el("span", { class: "lp-live" },
       live ? el("span", { class: "dot" }) : null,
-      [live ? `${live} LIVE` : null, awaiting ? `◈ ${awaiting} AWAITING YOU` : null].filter(Boolean).join(" · ")));
+      [live ? `${live} 个运行中` : null, awaiting ? `◈ ${awaiting} 个等待你审批` : null].filter(Boolean).join(" · ")));
   }
   return el("a", {
     class: `lib-card series-card${live ? " live-card" : ""}`,
@@ -114,9 +114,9 @@ function seriesCard(name, members) {
   },
     poster,
     el("div", { class: "lib-body" },
-      el("h3", {}, el("span", { class: "series-tag" }, "SERIES"), " ", name.toUpperCase()),
+      el("h3", {}, el("span", { class: "series-tag" }, "系列"), " ", name.toUpperCase()),
       el("div", { class: "lb-meta" },
-        el("span", { class: "chip" }, `${members.length} ${members.length === 1 ? "project" : "projects"}`),
+        el("span", { class: "chip" }, `${members.length} 个项目`),
         el("span", { class: "when" }, fmtAgo(latest)),
       ),
     ),
@@ -142,11 +142,11 @@ function renderNav(current, bySeries, view) {
   if (!bySeries.size && !current) { nav.hidden = true; return; }
   nav.hidden = false;
   if (current) {
-    nav.append(el("a", { class: "nav-link", href: libURL() }, "← Library"));
-    nav.append(el("a", { class: "nav-link", href: libURL({ view: "series" }) }, "All series"));
+    nav.append(el("a", { class: "nav-link", href: libURL() }, "← 项目库"));
+    nav.append(el("a", { class: "nav-link", href: libURL({ view: "series" }) }, "全部系列"));
     if (bySeries.size > 1) {
       const pick = el("select", {
-        class: "nav-select", "aria-label": "Jump to series",
+        class: "nav-select", "aria-label": "跳转到系列",
         onchange: (e) => { location.href = libURL({ series: e.target.value }); },
       });
       for (const name of bySeries.keys()) {
@@ -157,8 +157,8 @@ function renderNav(current, bySeries, view) {
       nav.append(pick);
     }
   } else {
-    nav.append(el("a", { class: `nav-link${view === "series" ? "" : " on"}`, href: libURL() }, "All"));
-    nav.append(el("a", { class: `nav-link${view === "series" ? " on" : ""}`, href: libURL({ view: "series" }) }, `Series (${bySeries.size})`));
+    nav.append(el("a", { class: `nav-link${view === "series" ? "" : " on"}`, href: libURL() }, "全部"));
+    nav.append(el("a", { class: `nav-link${view === "series" ? " on" : ""}`, href: libURL({ view: "series" }) }, `系列 (${bySeries.size})`));
   }
 }
 
@@ -169,32 +169,31 @@ async function render() {
   const view = params.get("view");
   const shown = current ? (bySeries.get(current) || []) : projects;
 
-  document.getElementById("title").textContent = current ? current.toUpperCase() : (view === "series" ? "Series" : "Library");
-  document.title = current ? `Backlot — ${current}` : "Backlot — Library";
+  document.getElementById("title").textContent = current ? current.toUpperCase() : (view === "series" ? "系列" : "项目库");
+  document.title = current ? `Backlot — ${current}` : "Backlot — 项目库";
   document.getElementById("count").textContent = current
-    ? `${shown.length} ${shown.length === 1 ? "project" : "projects"}`
-    : `${projects.length} projects` + (bySeries.size ? ` · ${bySeries.size} series` : "");
+    ? `${shown.length} 个项目`
+    : `${projects.length} 个项目` + (bySeries.size ? ` · ${bySeries.size} 个系列` : "");
   const liveCount = shown.filter((p) => p.live).length;
   const badge = document.getElementById("liveBadge");
   badge.classList.toggle("idle", liveCount === 0);
-  document.getElementById("liveText").textContent = liveCount ? `${liveCount} LIVE` : "IDLE";
+  document.getElementById("liveText").textContent = liveCount ? `${liveCount} 个运行中` : "空闲";
   renderNav(current, bySeries, view);
-
   grid.innerHTML = "";
   const empty = document.getElementById("empty");
   if (current) {
-    empty.textContent = `No projects in series "${current}".`;
+    empty.textContent = `系列「${current}」中还没有项目。`;
     empty.style.display = shown.length ? "none" : "block";
     for (const p of shown) grid.append(card(p));
     return;
   }
   if (view === "series") {
-    empty.textContent = "No series yet — add a \"series\" label to a project's project.json.";
+    empty.textContent = "还没有系列。在项目的 project.json 中添加 series 标签后，这里会显示系列。";
     empty.style.display = bySeries.size ? "none" : "block";
     for (const [name, members] of bySeries) grid.append(seriesCard(name, members));
     return;
   }
-  empty.textContent = "No projects yet — run a production and it will appear here.";
+  empty.textContent = "还没有项目。开始一次生产后，项目会出现在这里。";
   empty.style.display = projects.length ? "none" : "block";
   for (const item of items) {
     grid.append(item.project_id ? card(item) : seriesCard(item.series, bySeries.get(item.series)));
