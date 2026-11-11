@@ -233,7 +233,10 @@ class DoubaoTTS(BaseTool):
         )
         body = self._submit_body(inputs, voice_id=voice_id, request_id=req_id)
 
-        submit_response = requests.post(self.SUBMIT_URL, headers=headers, json=body, timeout=(10, 60))
+        override = str(inputs.get("api_url") or "").strip()
+        submit_url = override or self.SUBMIT_URL
+        query_url = self._query_url(override) if override else self.QUERY_URL
+        submit_response = requests.post(submit_url, headers=headers, json=body, timeout=(10, 60))
         submit_data = self._json_or_raise(submit_response)
         self._raise_for_doubao_error(submit_response.status_code, submit_data)
 
@@ -243,6 +246,7 @@ class DoubaoTTS(BaseTool):
 
         query_data = self._poll_query(
             requests_module=requests,
+            query_url=query_url,
             api_key=api_key,
             resource_id=resource_id,
             task_id=task_id,
@@ -291,6 +295,13 @@ class DoubaoTTS(BaseTool):
             model=resource_id,
         )
 
+    @staticmethod
+    def _query_url(submit_url: str) -> str:
+        base = submit_url.rstrip("/")
+        if base.endswith("/submit"):
+            return base[: -len("submit")] + "query"
+        return base + "/query"
+
     def _headers(
         self,
         *,
@@ -334,6 +345,7 @@ class DoubaoTTS(BaseTool):
         self,
         *,
         requests_module: Any,
+        query_url: str | None = None,
         api_key: str,
         resource_id: str,
         task_id: str,
@@ -350,7 +362,12 @@ class DoubaoTTS(BaseTool):
                 request_id=str(uuid.uuid4()),
                 return_usage=return_usage,
             )
-            response = requests_module.post(self.QUERY_URL, headers=headers, json={"task_id": task_id}, timeout=(10, 60))
+            response = requests_module.post(
+                query_url or self.QUERY_URL,
+                headers=headers,
+                json={"task_id": task_id},
+                timeout=(10, 60),
+            )
             query_data = self._json_or_raise(response)
             self._raise_for_doubao_error(response.status_code, query_data)
             status = query_data.get("data", {}).get("task_status")

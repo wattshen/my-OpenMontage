@@ -224,6 +224,44 @@ At pipeline initialization, before any stage runs:
 1. **Initialize the workspace**: `python -c "from lib.checkpoint import init_project; init_project('<project-id>', title='<Title>', pipeline_type='<pipeline>')"` — creates the layout above and writes `project.json` (the marker the Backlot board reads).
 2. **Open the board**: run `python -m backlot open <project-id>`. This starts the Backlot server if needed and opens the user's browser at the project's live board. If the command fails, continue the production — the board is an observer, never a blocker. This is the agent's ONLY board duty; the board derives everything else from disk.
 
+If `projects/<project-id>/project_request.json` exists (written by the Backlot
+"新建项目" form), treat it as the authoritative user request for `research` and
+`proposal`: `topic` + `requirements` are the brief, and `target_platform`,
+`target_duration_seconds`, `target_audience`, `budget_usd`, `allow_paid_apis`,
+and `references` are constraints the user already chose. Do not re-ask for
+populated fields — ask only for what is blank. A `null` `budget_usd` means the
+manifest default applies.
+
+`tts_scenario` in that sheet is the project's primary narration policy; it
+maps to a provider/model pair in `config/voice.yaml`. `auto` means "no
+scenario", so the selector falls back to the legacy `tts_provider` field,
+then the global default, then scoring. `tts_provider` is now a manual override
+and is ignored whenever a scenario resolves. The selector reads both fields
+automatically when `project_dir`, `project_id`, or an `output_path` under
+`projects/<id>/` is supplied — never override them without asking.
+
+Scenario voice settings live in `config/voice.yaml` (gitignored) and are
+edited at `/settings` in Backlot. There are eight fixed, numbered scenarios:
+`01` Chinese production, `02` English / multilingual, `03` free draft, `04`
+expressive, `05` long batch, `06` subtitle sync, `07` avatar, and `08` voice
+clone. Each one independently binds a vendor, provider (request endpoint),
+model, and optional voice. Voice cloning is scenario `08`, not a global
+setting.
+
+The selector resolves narration in this order: explicit `preferred_provider` /
+`preferred_tool` → explicit `scenario` / project `tts_scenario` → project
+`tts_provider` → the fallback `default_provider` → `OPENMONTAGE_TTS_PROVIDER` →
+scored ranking. A project `tts_scenario` is the primary choice;
+`tts_provider` is a legacy manual override and is ignored when a scenario
+resolves. An explicitly passed voice always wins over the saved scenario voice.
+
+A scenario may carry `voice` (a platform voice ID, or Fish `reference_id`) or,
+for AMD, `ref_audio_path` plus optional `ref_text`. Legacy `clone:` blocks are
+migrated into `scenarios.voice-clone` on load. A scenario may also set
+`endpoint` to override the provider's default request URL; the selector
+forwards it as `api_url`, and providers that do not support a custom address
+(Edge read-aloud, local Piper) reject it.
+
 All tools and agents must write outputs to these paths — **always pass an explicit `output_path` under `projects/<project-id>/`**. Assets written to the repo root, cwd, or temp dirs are invisible to the user's board and violate the workspace contract.
 
 **This applies to atelier and HyperFrames-skill runs too**: hand-authored compositions still write the canonical artifacts they have (script or beats-plan, scene_plan-equivalent, asset manifest) plus checkpoints into `projects/<project-id>/`. The board is runtime-agnostic; only runs that skip the artifacts get a degraded board.

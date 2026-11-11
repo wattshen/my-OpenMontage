@@ -23,6 +23,7 @@ export function el(tag, attrs = {}, ...children) {
 
 
 export const PIPELINE_LABELS = {
+  "research": "项目调研",
   "animated-explainer": "动画解说",
   "talking-head": "口播视频",
   "screen-demo": "屏幕演示",
@@ -162,19 +163,41 @@ export function thumbURL(projectId, relPath, w = 640) {
 // Subscribe to a server-sent change feed; call onChange (debounced) per burst.
 export function subscribe(url, onChange) {
   let timer = null;
-  const source = new EventSource(url);
-  source.onmessage = (msg) => {
-    try {
-      const data = JSON.parse(msg.data);
-      if (data.type !== "change") return;
-    } catch {
-      return;
-    }
-    clearTimeout(timer);
-    timer = setTimeout(onChange, 250);
+  let source = null;
+
+  const connect = () => {
+    if (source) return source;
+    source = new EventSource(url);
+    source.onmessage = (msg) => {
+      try {
+        const data = JSON.parse(msg.data);
+        if (data.type !== "change") return;
+      } catch {
+        return;
+      }
+      clearTimeout(timer);
+      timer = setTimeout(onChange, 250);
+    };
+    source.onerror = () => { /* EventSource auto-reconnects */ };
+    return source;
   };
-  source.onerror = () => { /* EventSource auto-reconnects */ };
-  return source;
+
+  const close = () => {
+    clearTimeout(timer);
+    if (source) {
+      source.close();
+      source = null;
+    }
+  };
+
+  // Chrome keeps a fixed pool of connections per host; an EventSource left
+  // open on a cached page steals one of them and later clicks start queuing.
+  window.addEventListener("pagehide", close);
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) connect();
+  });
+
+  return connect();
 }
 
 // Deterministic pseudo-waveform bars (seeded by a string).

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
@@ -603,6 +604,7 @@ def load_board_state(project_dir: Path) -> dict[str, Any]:
 
     marker = _read_json(project_dir / "project.json") or {}
     meta_json = _read_json(project_dir / "meta.json") or {}
+    request = _read_json(project_dir / "project_request.json") or {}
 
     checkpoints = _collect_checkpoints(project_dir)
     history = _collect_history(project_dir)
@@ -615,6 +617,9 @@ def load_board_state(project_dir: Path) -> dict[str, Any]:
                 pipeline_type = pt
                 break
     pipeline_meta = _load_pipeline_meta(pipeline_type)
+    started = request.get("started")
+    if started is None:
+        started = pipeline_type != "research"
 
     artifacts = _collect_artifacts(project_dir, checkpoints)
     events = read_events(project_dir, limit=250)
@@ -657,6 +662,8 @@ def load_board_state(project_dir: Path) -> dict[str, Any]:
         "created_at": marker.get("created_at"),
         "has_marker": bool(marker),
         "has_pipeline_state": bool(checkpoints),
+        "started": bool(started),
+        "request": request,
         "stages": stages,
         "artifacts": artifacts,
         "storyboard": storyboard,
@@ -693,6 +700,7 @@ def summarize_project(project_dir: Path) -> dict[str, Any]:
         "title": state["title"],
         "series": state["series"],
         "pipeline_type": state["pipeline"]["pipeline_type"],
+        "started": state["started"],
         "has_pipeline_state": state["has_pipeline_state"],
         "poster": state["poster"],
         "live": state["live"],
@@ -740,3 +748,121 @@ def list_projects(projects_dir: Optional[Path] = None) -> list[dict[str, Any]]:
             })
     summaries.sort(key=lambda s: (not s["live"], -(s["last_activity"] or 0)))
     return summaries
+
+
+def list_research(projects_dir: Optional[Path] = None) -> list[dict[str, Any]]:
+    """Research index: projects that carry research, newest activity first."""
+    root = Path(projects_dir) if projects_dir else PROJECTS_DIR
+    if not root.is_dir():
+        return []
+
+    rows = []
+    for entry in sorted(root.iterdir()):
+        if not entry.is_dir() or entry.name.startswith(("_", ".")):
+            continue
+        try:
+            state = load_board_state(entry)
+        except Exception:
+            continue
+
+        brief = state["artifacts"].get("research_brief")
+        stage = next((s for s in state["stages"] if s["name"] == "research"), None)
+        status = (stage or {}).get("status") or "pending"
+        is_research_project = state["pipeline"]["pipeline_type"] == "research"
+        if not brief and not is_research_project and status not in (
+            "in_progress", "awaiting_human", "completed",
+        ):
+            continue
+        if brief and status not in ("in_progress", "awaiting_human"):
+            status = "completed"
+
+        request = state["request"] or {}
+        angles = (brief or {}).get("angles_discovered") or []
+        research_objects = request.get("research_objects") or []
+        if isinstance(research_objects, str):
+            research_objects = [research_objects]
+        reference_videos = request.get("reference_videos") or []
+        if isinstance(reference_videos, str):
+            reference_videos = [reference_videos]
+        updated_at = state["last_activity"]
+        created_at = request.get("created_at")
+        if not updated_at and isinstance(created_at, str):
+            try:
+                normalized = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", created_at)
+                updated_at = datetime.fromisoformat(normalized).timestamp()
+            except ValueError:
+                pass
+
+        rows.append({
+            "project_id": state["project_id"],
+            "title": state["title"],
+            "pipeline_type": state["pipeline"]["pipeline_type"],
+            "started": state["started"],
+            "status": status,
+            "has_brief": bool(brief),
+            "topic": (brief or {}).get("topic") or request.get("topic") or "",
+            "research_date": (brief or {}).get("research_date"),
+            "angles": [
+                item["name"] for item in angles
+                if isinstance(item, dict) and item.get("name")
+            ],
+            "source_count": len((brief or {}).get("sources") or []),
+            "data_point_count": len((brief or {}).get("data_points") or []),
+            "research_objects": [str(item).strip() for item in research_objects if str(item).strip()],
+            "reference_videos": len([item for item in reference_videos if str(item).strip()]),
+            "updated_at": updated_at,
+            "live": state["live"],
+        })
+
+    rows.sort(key=lambda row: row["updated_at"] or 0, reverse=True)
+    return rows
+
+
+def _as_list(value: Any) -> list[str]:
+    """Request fields are lists, but older project files stored a single string."""
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    return [str(item).strip() for item in (value or []) if str(item).strip()]
+
+
+def research_detail(
+    project_id: str, projects_dir: Optional[Path] = None
+) -> Optional[dict[str, Any]]:
+    """One research project split into what went in and what came out."""
+    root = Path(projects_dir) if projects_dir else PROJECTS_DIR
+    project_dir = root / project_id
+    if not project_dir.is_dir() or project_id.startswith(("_", ".")):
+        return None
+    try:
+        state = load_board_state(project_dir)
+    except Exception:
+        return None
+
+    request = state["request"] or {}
+    brief = state["artifacts"].get("research_brief") or {}
+    stage = next((s for s in state["stages"] if s["name"] == "research"), None)
+    status = (stage or {}).get("status") or "pending"
+    if brief and status not in ("in_progress", "awaiting_human"):
+        status = "completed"
+
+    return {
+        "project_id": state["project_id"],
+        "title": state["title"],
+        "topic": request.get("topic") or brief.get("topic") or "",
+        "pipeline_type": state["pipeline"]["pipeline_type"],
+        "started": state["started"],
+        "status": status,
+        "live": state["live"],
+        "has_brief": bool(brief),
+        "research_date": brief.get("research_date"),
+        "updated_at": state["last_activity"],
+        "input": {
+            "topic": request.get("topic") or brief.get("topic") or "",
+            "research_objects": _as_list(request.get("research_objects")),
+            "reference_videos": _as_list(request.get("reference_videos")),
+            "research_angle": request.get("research_angle") or "",
+            "requirements": request.get("requirements") or "",
+            "created_at": request.get("created_at") or state.get("created_at"),
+        },
+        "brief": brief or None,
+    }

@@ -259,7 +259,10 @@ class ElevenLabsTTS(BaseTool):
             if field in inputs:
                 payload[field] = inputs[field]
         with_timestamps = bool(inputs.get("with_timestamps", False))
-        endpoint = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+        base = str(inputs.get("api_url") or "").strip().rstrip("/") or (
+            "https://api.elevenlabs.io/v1/text-to-speech"
+        )
+        endpoint = base if base.endswith(f"/{voice_id}") else f"{base}/{voice_id}"
         if with_timestamps:
             endpoint += "/with-timestamps"
         if model_id == "eleven_v4":

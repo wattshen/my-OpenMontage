@@ -1,4 +1,5 @@
 import { el, fmtAgo, getJSON, pipelineLabel, stageLabel, statusLabel, subscribe, thumbURL } from "/ui/lib.js";
+import { bindNewProjectModal, closeNewProject, field, openNewProject } from "/ui/new-project.js";
 
 const grid = document.getElementById("grid");
 const THEME_KEY = "backlot.theme";
@@ -57,18 +58,23 @@ function card(p) {
 
   const meta = el("div", { class: "lb-meta" },
     el("span", { class: "chip" }, pipelineLabel(p.pipeline_type)),
+    p.started === false ? el("span", { class: "chip" }, "待启动") : null,
     p.scene_count ? el("span", { class: "chip" }, `${p.scene_count} 个场景`) : null,
     p.render_count ? el("span", { class: "chip" }, `${p.render_count} 个成片`) : null,
     el("span", { class: "when" }, fmtAgo(p.last_activity)),
   );
 
-  const staticSuffix = new URLSearchParams(location.search).has("static") ? "?static=1" : "";
-  return el("a", { class: `lib-card${p.live ? " live-card" : ""}`, href: `/p/${p.project_id}${staticSuffix}`, style: "text-decoration:none;color:inherit" },
+  const qs = new URLSearchParams();
+  if (p.started === false) qs.set("start", "1");
+  if (new URLSearchParams(location.search).has("static")) qs.set("static", "1");
+  const href = `/p/${p.project_id}${qs.toString() ? `?${qs}` : ""}`;
+  return el("a", { class: `lib-card${p.live ? " live-card" : ""}`, href, style: "text-decoration:none;color:inherit" },
     poster,
     el("div", { class: "lib-body" },
       el("h3", {}, (p.title || p.project_id).toUpperCase()),
       meta,
       p.stage_states.length ? miniRail(p.stage_states) : null,
+      p.started === false ? el("span", { class: "lib-start" }, "启动项目 →") : null,
     ),
   );
 }
@@ -83,6 +89,81 @@ function card(p) {
 
 const params = new URLSearchParams(location.search);
 const isStatic = params.has("static");
+
+function afterCreate() {
+  render().catch(console.error);
+}
+
+async function openStartPicker() {
+  let pending = [];
+  try {
+    pending = (await getJSON("/api/projects")).filter((p) => p.started === false);
+  } catch (err) {
+    pending = [];
+  }
+  if (pending.length === 1) {
+    location.href = `/p/${encodeURIComponent(pending[0].project_id)}?start=1`;
+    return;
+  }
+
+  const bg = document.getElementById("newProjectModal");
+  bg.innerHTML = "";
+  bg.classList.add("open");
+
+  let body;
+  if (pending.length) {
+    const select = el("select", { name: "project_id" });
+    for (const p of pending) {
+      select.append(el("option", { value: p.project_id }, p.title || p.project_id));
+    }
+    const form = el("form", { class: "nf-form" },
+      field("选择调研项目", select),
+      el("div", { class: "nf-actions" },
+        el("button", { class: "nf-cancel", type: "button", onclick: closeNewProject }, "取消"),
+        el("button", { class: "nf-submit", type: "submit" }, "继续"),
+      ),
+    );
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      location.href = `/p/${encodeURIComponent(select.value)}?start=1`;
+    });
+    body = form;
+  } else {
+    body = el("div", {},
+      el("p", { class: "nf-sub" }, "还没有待启动的调研项目。先新调研，拿到报告后再启动。"),
+      el("div", { class: "nf-actions" },
+        el("button", { class: "nf-cancel", type: "button", onclick: closeNewProject }, "关闭"),
+        el("button", { class: "nf-submit", type: "button", onclick: () => {
+          closeNewProject();
+          openNewProject({ onCreated: afterCreate });
+        } }, "去新调研"),
+      ),
+    );
+  }
+
+  bg.append(
+    el("span", { class: "modal-close", onclick: closeNewProject }, "ESC · 关闭"),
+    el("div", { class: "modal-page" },
+      el("div", { class: "nf-card" },
+        el("h2", { class: "nf-title" }, "启动项目"),
+        el("p", { class: "nf-sub" }, pending.length
+          ? "选择一个已创建的调研项目，补充制作信息后启动。"
+          : "当前没有可启动的调研项目。"),
+        body,
+      ),
+    ),
+  );
+}
+
+if (!isStatic) {
+  document.querySelector(".theme-toggle").before(
+    el("div", { class: "lib-actions" },
+      el("button", { class: "btn-new", type: "button", onclick: () => openNewProject({ onCreated: afterCreate }) }, "＋ 新调研"),
+      el("button", { class: "btn-start", type: "button", onclick: openStartPicker }, "启动项目"),
+    ),
+  );
+  bindNewProjectModal();
+}
 
 function libURL(query = {}) {
   const q = new URLSearchParams(query);

@@ -1,0 +1,128 @@
+
+> <script>
+    window.__timelines = window.__timelines || {};
+  gsap.set("#cap-s4", { x: -59, y: -14 });
+  gsap.set("[data-hf-id=\"hf-s4-users\"]", { x: 0, y: -291 });
+  gsap.set("#cap-s3", { x: -70, y: -15 });
+  gsap.set("[data-hf-id=\"hf-s3-specs\"]", { x: 0, y: -169 });
+  gsap.set("#s3-weights", { x: 2, y: -135 });
+  gsap.set("#s3-context", { x: 0, y: -72 });
+  gsap.set("#s3-kv", { x: -9, y: -12 });
+  gsap.set("[data-hf-id=\"hf-evas\"]", { x: 6, y: -3 });
+  gsap.set("#s3-content", { x: -4, y: -3 });
+  gsap.set("#s3-label", { x: 38, y: -33 });
+    const tl = gsap.timeline({ paused: true, defaults: { ease: "power2.out" } });
+  tl.set("#s3-card1", { y: 0, x: 0, data: "hf-hold" }, 0);
+  tl.set("#s3-card2", { y: 0, x: 11, data: "hf-hold" }, 0);
+  tl.set("#s5-final", { y: 18, x: 0, data: "hf-hold" }, 0);
+  tl.set("#s4-u2", { y: 0, x: 17, data: "hf-hold" }, 0);
+  tl.set("#s4-u1", { y: 18, x: 0, data: "hf-hold" }, 0);
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+    // BGM
+    tl.to("#bgm", { volume: 0.06, duration: 1 }, 0);
+    tl.to("#bgm", { volume: 0, duration: 0.5 }, 27.1);
+  
+    // Hook scene - title/sub visible from start, fade out near end
+    tl.to("#hook-title", { opacity: 0, duration: 0.4 }, 5.9);
+  
+    // 01 — 先弄清楚三个问题  (scene start 6.427s, global keyframes)
+    tl.to("#s1-content", { opacity: 1, duration: 0.35 }, 6.427);
+    tl.to("#s1-title", { opacity: 1, y: 0, duration: 0.55 }, 6.507);
+    tl.to("#s1-line-1", { scaleX: 1, duration: 0.55 }, 6.727);
+    tl.to("#s1-line-2", { scaleX: 1, duration: 0.55 }, 7.277);
+    tl.to("#s1-line-3", { scaleX: 1, duration: 0.55 }, 7.827);
+    tl.to("#s1-content", { opacity: 0, duration: 0.25 }, 8.317);
+  
+    // 02 — 数据边界  (scene start 8.571s, global keyframes)
+    tl.to("#s2-hero-img", { opacity: 1, duration: 0.7 }, 8.571);
+    tl.to("#s2-content", { opacity: 1, duration: 0.35 }, 8.871);
+    tl.to("#s2-boundary-line", { scaleY: 1, duration: 0.55 }, 8.971);
+    tl.to("#s2-packet", { opacity: 1, x: 0, duration: 0.22 }, 9.271);
+    tl.to("#s2-packet", { x: 430, duration: 0.80 }, 9.491);
+    tl.to("#s2-packet", { x: 0, opacity: 0.15, duration: 0.60 }, 10.341);
+    tl.to("#s2-local", { opacity: 1, duration: 0.35 }, 10.541);
+    tl.to("#s2-verdict", { opacity: 1, duration: 0.3 }, 10.121);
+    tl.to("#s2-hero-img", { opacity: 0, duration: 0.25 }, 10.641);
+    tl.to("#s2-content", { opacity: 0, duration: 0.25 }, 10.641);
+  
+    // 03 — 显存包络  (scene start 10.900s, global keyframes)
+    tl.to("#s3-hero-img", { opacity: 1, duration: 0.7 }, 10.900);
+    tl.to("#s3-content", { opacity: 1, duration: 0.35 }, 11.200);
+    
+    
+    
+    tl.to("#s3-threshold", { scaleX: 1, duration: 0.55 }, 13.200);
+    tl.to("#s3-label", { opacity: 1, duration: 0.30 }, 13.550);
+    
+    
+    tl.to("#s3-mb-1", { opacity: 1, y: 0, duration: 0.35 }, 14.200);
+    tl.to("#s3-mb-2", { opacity: 1, y: 0, duration: 0.35 }, 14.500);
+    tl.to("#s3-mb-3", { opacity: 1, y: 0, duration: 0.35 }, 14.800);
+    tl.to("#s3-hero-img", { opacity: 0, duration: 0.25 }, 15.130);
+    tl.to("#s3-content", { opacity: 0, duration: 0.25 }, 15.130);
+  
+    // 04 — 并发队列  (scene start 15.388s, global keyframes)
+    tl.to("#s4-hero-img", { opacity: 1, duration: 0.7 }, 15.388);
+    tl.to("#s4-content", { opacity: 1, duration: 0.35 }, 15.688);
+    tl.fromTo(".req", { opacity: 0, y: -14 }, { opacity: 1, y: 0, duration: 0.32, stagger: 0.17 }, 15.838);
+    tl.to("#s4-batch-fill", { scaleX: 1, duration: 0.65 }, 17.338);
+    tl.to("#s4-vllm", { opacity: 1, duration: 0.30 }, 17.988);
+    
+    
+    tl.to("#s4-hero-img", { opacity: 0, duration: 0.3 }, 23.378);
+    tl.to("#s4-content", { opacity: 0, duration: 0.3 }, 23.378);
+  
+    // 05 — 决策路由 + 结尾  (scene start 19.122s, global keyframes)
+    tl.to("#s5-hero-img", { opacity: 1, duration: 0.7 }, 23.678);
+    tl.to("#s5-content", { opacity: 1, duration: 0.3 }, 23.678);
+    
+    
+    
+    
+    
+    
+    
+    tl.to("#s5-final", { scale: 1.01, duration: 0.50 }, 26.928);
+    tl.to("#s5-content", { opacity: 0, duration: 0.30 }, 27.278);
+  tl.to("#s4-u1", { opacity: 1, duration: 0.3, ease: "power2.out" }, 17.688);
+  tl.to("#s4-u1", { keyframes: { "0%": { y: 18, x: 0 }, "7.2%": { y: 0, x: 4.9994 }, "100%": { x: 10, y: 0 } }, duration: 4.145 }, 17.688);
+  tl.to("#s4-u2", { opacity: 1, duration: 0.3, ease: "power2.out" }, 17.988);
+  tl.to("#s4-u2", { keyframes: { "0%": { y: 0, x: 17 }, "7.8%": { y: 0, x: 17 }, "100%": { x: 15, y: 0 } }, duration: 3.845 }, 17.988);
+  tl.to("#s5-final", { opacity: 1, duration: 0.45, ease: "power2.out" }, 26.578);
+  tl.to("#s5-final", { keyframes: { "0%": { y: 18, x: 0 }, "57.1%": { y: 0, x: 41 }, "100%": { x: 86, y: 46 } }, duration: 0.789 }, 26.578);
+  tl.to("#s3-card2", { opacity: 1, duration: 0.35, ease: "power2.out" }, 14.1);
+  tl.to("#s3-card2", { keyframes: { "0%": { y: 0, x: 11 }, "61.8%": { y: 0, x: 11 }, "100%": { x: 11, y: 2 } }, duration: 0.567 }, 14.1);
+  tl.to("#s3-card1", { opacity: 1, duration: 0.35, ease: "power2.out" }, 13.8);
+  tl.to("#s3-card1", { keyframes: { "0%": { y: 0, x: 0 }, "40.4%": { y: 0, x: 0 }, "100%": { x: 2, y: 1 } }, duration: 0.867 }, 13.8);
+  tl.to("#s3-weights", { opacity: 1, duration: 0.5, ease: "power2.out" }, 11.3);
+  tl.to("#s3-weights", { scale: 1, duration: 0.5, ease: "power2.out" }, 11.3);
+  tl.to("#s3-context", { opacity: 1, duration: 0.52, ease: "power2.out" }, 11.88);
+  tl.to("#s3-context", { scale: 1, duration: 0.52, ease: "power2.out" }, 11.88);
+  tl.to("#s3-kv", { opacity: 1, duration: 0.55, ease: "power2.out" }, 12.5);
+  tl.to("#s3-kv", { scale: 1, duration: 0.55, ease: "power2.out" }, 12.5);
+  tl.to("#s3-content", { keyframes: { "0%": { width: 1198, height: 1087 }, "100%": { width: 1198, height: 1087 } }, duration: 0.25 }, 15.13);
+  tl.to("#s3-label", { keyframes: { "0%": { width: 200, height: 36 }, "22.2%": { width: 200, height: 36 }, "100%": { width: 435, height: 78 } }, duration: 1.35 }, 13.55);
+  
+  
+  
+  
+  
+    tl.seek(0);
+    window.__timelines["local-llm-3lines"] = tl;
+  </script>
+  </body>
+  </html>
+  
+

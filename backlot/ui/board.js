@@ -15,10 +15,12 @@ const player = document.getElementById("player");
 const THEME_KEY = "backlot.theme";
 let currentTheme = localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark";
 let state = null;
+let projectChoices = [];
 let selectedStage = null;   // stage drawer open for this stage name
 let activeRender = 0;
 let replay = null;          // {t0, t1, t, playing} — replay mode when non-null
 let firstPaint = true;
+let startPrompted = false;
 
 function applyTheme(theme) {
   currentTheme = theme === "light" ? "light" : "dark";
@@ -43,9 +45,215 @@ function renderThemeToggle() {
 
 applyTheme(currentTheme);
 
+function startField(label, control, hint) {
+  return el("label", { class: "nf-field" },
+    el("span", { class: "nf-label" }, label),
+    control,
+    hint ? (hint.nodeType ? hint : el("span", { class: "nf-hint" }, hint)) : null,
+  );
+}
+
+async function openStartProject() {
+  const request = state && state.request;
+  if (!request) return;
+  const brief = (state.artifacts && state.artifacts.research_brief) || null;
+  const angles = Array.isArray(brief?.angles_discovered) ? brief.angles_discovered : [];
+
+  modal.innerHTML = "";
+  const error = el("p", { class: "nf-error" });
+  const pipelines = el("select", { name: "pipeline_type" });
+  const playbooks = el("select", { name: "style_playbook" }, el("option", { value: "" }, "未指定"));
+  const tts = el("select", { name: "tts_provider" },
+    el("option", { value: "auto" }, "自动打分（推荐）"));
+  const scenario = el("select", { name: "tts_scenario" },
+    el("option", { value: "auto" }, "未指定（按原有打分）"));
+  const scenarioHint = el("span", { class: "nf-hint" });
+  const angle = el("select", { name: "research_angle" },
+    el("option", { value: "" }, "不指定（由 agent 依据调研报告决定）"));
+  for (const item of angles) {
+    if (item && item.name) angle.append(el("option", { value: item.name }, item.name));
+  }
+  const angleHint = el("span", { class: "nf-hint" });
+  const requirements = el("textarea", { name: "requirements", rows: "2", placeholder: "角度约束 / 禁区 / 交付标准，可留空" });
+  const platform = el("input", { name: "target_platform", type: "text", placeholder: "douyin / bilibili / youtube …" });
+  const duration = el("input", { name: "target_duration_seconds", type: "number", min: "1", step: "1", placeholder: "60" });
+  const budget = el("input", { name: "budget_usd", type: "number", min: "0", step: "0.5", value: "2" });
+  const audience = el("input", { name: "target_audience", type: "text", placeholder: "例如：关注 AI 工具的中文开发者" });
+  const paid = el("input", { name: "allow_paid_apis", type: "checkbox" });
+  const references = el("textarea", { name: "references", rows: "2", placeholder: "参考链接或素材路径，每行一个" });
+  const submit = el("button", { class: "nf-submit", type: "submit" }, "启动项目");
+  submit.disabled = true;
+  const cancel = el("button", { class: "nf-cancel", type: "button", onclick: closeModal }, "取消");
+
+  requirements.value = request.requirements || "";
+  platform.value = request.target_platform || "";
+  duration.value = request.target_duration_seconds ?? "";
+  budget.value = request.budget_usd ?? 2;
+  audience.value = request.target_audience || "";
+  paid.checked = request.allow_paid_apis !== false;
+  references.value = (request.references || []).join("\n");
+  const syncAngleHint = () => {
+    const selected = angles.find((item) => item.name === angle.value);
+    angleHint.textContent = selected
+      ? [selected.hook, selected.why_now].filter(Boolean).join(" · ")
+      : "agent 将使用 research_brief 自行选择角度";
+  };
+  angle.addEventListener("change", syncAngleHint);
+  syncAngleHint();
+
+  const form = el("form", { class: "nf-form" },
+    el("div", { class: "nf-summary" },
+      el("p", { class: "nf-echo-line" }, el("strong", {}, "标题："), state.title),
+      el("p", { class: "nf-echo-line" }, el("strong", {}, "主题："), request.topic || ""),
+      request.research_objects && request.research_objects.length
+        ? el("p", { class: "nf-echo-line" },
+            el("strong", {}, "调研对象："), request.research_objects.join("；"))
+        : null,
+      request.reference_videos && request.reference_videos.length
+        ? el("p", { class: "nf-echo-line" },
+            el("strong", {}, "参考视频："), request.reference_videos.join("；"))
+        : null,
+      brief
+        ? el("p", { class: "nf-echo-line" },
+            el("strong", {}, "调研报告："), `${angles.length} 个角度 · ${(brief.sources || []).length} 个来源`)
+        : el("p", { class: "nf-echo-line" }, el("strong", {}, "调研报告："), "尚未生成"),
+    ),
+    angles.length ? startField("采用调研角度", angle, angleHint) : null,
+    el("div", { class: "nf-row" }, startField("Pipeline *", pipelines), startField("风格", playbooks)),
+    el("div", { class: "nf-row" },
+      startField("旁白场景", scenario, scenarioHint),
+      startField("提供商（仅未选场景时）", tts, "选了场景就用场景映射的提供商和模型"),
+    ),
+    startField("角度与禁区", requirements),
+    el("div", { class: "nf-row nf-row-3" },
+      startField("平台", platform),
+      startField("时长（秒）", duration),
+      startField("预算（USD）", budget),
+    ),
+    el("div", { class: "nf-row" },
+      startField("目标受众", audience),
+      el("label", { class: "nf-check" }, paid, el("span", {}, "允许付费 API")),
+    ),
+    startField("参考素材", references, "每行一个链接或路径"),
+    error,
+    el("div", { class: "nf-actions" }, cancel, submit),
+  );
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    error.textContent = "";
+    submit.disabled = true;
+    const payload = {
+      pipeline_type: pipelines.value,
+      style_playbook: playbooks.value || null,
+      requirements: requirements.value || null,
+      target_platform: platform.value || null,
+      target_duration_seconds: duration.value ? Number(duration.value) : null,
+      target_audience: audience.value || null,
+      budget_usd: budget.value ? Number(budget.value) : null,
+      allow_paid_apis: paid.checked,
+      tts_scenario: scenario.value || "auto",
+      tts_provider: tts.value || "auto",
+      research_angle: angle.value || null,
+      references: references.value.split("\n").map((s) => s.trim()).filter(Boolean),
+    };
+    try {
+      const res = await fetch(`/api/project/${encodedProjectId}/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.detail || `${res.status} 启动失败`);
+      }
+      closeModal();
+      await refresh();
+    } catch (err) {
+      error.textContent = err.message;
+      submit.disabled = false;
+    }
+  });
+
+  modal.append(
+    el("span", { class: "modal-close", onclick: closeModal }, "ESC · 关闭"),
+    el("div", { class: "modal-page start-modal" },
+      el("div", { class: "nf-card" },
+        el("h2", { class: "nf-title" }, "启动项目"),
+        el("p", { class: "nf-sub" }, "补充制作信息后，项目将从调研阶段切换到正式 pipeline。"),
+        form,
+      ),
+    ),
+  );
+  modal.classList.add("open");
+
+  try {
+    const options = await getJSON("/api/options");
+    const productionPipelines = options.pipelines.filter((p) => p !== "research");
+    for (const p of productionPipelines) pipelines.append(el("option", { value: p }, pipelineLabel(p)));
+    for (const s of options.playbooks) playbooks.append(el("option", { value: s }, playbookLabel(s)));
+    for (const t of options.tts_providers || []) {
+      if (t.value === "auto") continue;
+      tts.append(el("option", { value: t.value, title: t.hint || "" }, t.label));
+    }
+    for (const s of options.tts_scenarios || []) {
+      if (s.value === "auto") continue;
+      scenario.append(el("option", { value: s.value, title: s.hint || "" }, s.label));
+    }
+    const syncScenarioHint = () => {
+      const selected = (options.tts_scenarios || []).find((s) => s.value === scenario.value);
+      scenarioHint.textContent = selected?.hint || "";
+    };
+    scenario.addEventListener("change", syncScenarioHint);
+    syncScenarioHint();
+    playbooks.value = request.style_playbook || "";
+    tts.value = request.tts_provider || "auto";
+    scenario.value = request.tts_scenario || "auto";
+    syncScenarioHint();
+    pipelines.value = productionPipelines.includes(request.pipeline_type)
+      ? request.pipeline_type
+      : productionPipelines.includes("animated-explainer")
+        ? "animated-explainer"
+        : (productionPipelines[0] || "");
+    submit.disabled = false;
+  } catch {
+    error.textContent = "无法加载 pipeline / 风格列表，请刷新重试";
+  }
+}
+
+async function loadProjectChoices() {
+  try {
+    projectChoices = await getJSON("/api/projects");
+  } catch {
+    projectChoices = [];
+  }
+  render();
+}
+
 // ---------------------------------------------------------------------------
 // header slate
 // ---------------------------------------------------------------------------
+
+function renderProjectPicker(s) {
+  const choices = projectChoices.filter((item) => item.project_id);
+  if (!choices.some((item) => item.project_id === projectId)) {
+    choices.unshift({ project_id: projectId, title: s.title });
+  }
+  const select = el("select", {
+    "aria-label": "选择项目",
+    onchange: (event) => {
+      location.href = `/p/${encodeURIComponent(event.target.value)}${location.search}`;
+    },
+  }, choices.map((item) => el("option", {
+    value: item.project_id,
+    selected: item.project_id === projectId ? "selected" : null,
+  }, item.title || item.project_id)));
+
+  return el("label", { class: "project-picker" },
+    el("span", {}, "项目"),
+    select,
+  );
+}
 
 function renderSlate(s) {
   const board = s.storyboard;
@@ -89,21 +297,21 @@ function renderSlate(s) {
     cost.append(el("div", { class: "label" }, "生成支出"));
   }
 
-  return el("header", { class: "slate" },
-    el("div", { class: "clapper" }),
-    el("div", {},
-      el("a", {
-        class: "wordmark", style: "text-decoration:none",
-        href: s.series ? `/?${new URLSearchParams({ series: s.series })}` : "/",
-        title: s.series ? `Back to series ${s.series}` : "Back to library",
-      }, s.series ? `Backlot / ${s.series}` : "Backlot"),
-      el("h1", {}, s.title),
+  return el("header", { class: "slate board-slate" },
+    el("div", { class: "slate-picker-row" },
+      renderProjectPicker(s),
     ),
-    ...chips,
-    el("div", { class: "spacer" }),
-    renderThemeToggle(),
-    liveEl,
-    cost,
+    el("div", { class: "slate-main-row" },
+      el("h1", {}, s.title),
+      ...chips,
+      s.started === false
+        ? el("button", { class: "btn-new", type: "button", onclick: openStartProject }, "启动项目")
+        : null,
+      el("div", { class: "spacer" }),
+      renderThemeToggle(),
+      liveEl,
+      cost,
+    ),
   );
 }
 
@@ -873,6 +1081,13 @@ function renderFoundMedia(s) {
 
 function renderNoState(s) {
   if (s.has_pipeline_state) return null;
+  if (s.started === false && s.pipeline.pipeline_type === "research") {
+    return el("div", { class: "notice", style: "border-color:#2b2b33;background:var(--surface-2);color:var(--text-3)" },
+      el("span", { style: "font-size:calc(15px * var(--fs-scale))" }, "◌"),
+      el("span", {},
+        el("b", { style: "color:var(--text-2)" }, "调研占坑已创建。 "),
+        "让 agent 按 project_request.json 开始调研；拿到报告后，点击上方“启动项目”补充制作信息。"));
+  }
   return el("div", { class: "notice", style: "border-color:#2b2b33;background:var(--surface-2);color:var(--text-3)" },
     el("span", { style: "font-size:calc(15px * var(--fs-scale))" }, "◌"),
     el("span", {},
@@ -1132,7 +1347,13 @@ function normalize(s) {
 async function refresh() {
   state = normalize(await getJSON(`/api/project/${encodeURIComponent(projectId)}/state`));
   render();
+  if (!startPrompted && new URLSearchParams(location.search).get("start") === "1" && state.started === false) {
+    startPrompted = true;
+    openStartProject();
+  }
 }
+
+loadProjectChoices();
 
 refresh().catch((err) => {
   app.innerHTML = "";

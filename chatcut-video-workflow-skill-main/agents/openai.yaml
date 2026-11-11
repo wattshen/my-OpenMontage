@@ -1,0 +1,4 @@
+interface:
+  display_name: "ChatCut 口播视频工作流"
+  short_description: "拆解爆款视频并按先方案后执行的流程制作 ChatCut 口播视频"
+  default_prompt: "Use $chatcut-video-workflow-skill to plan and execute a polished ChatCut talking-head video."

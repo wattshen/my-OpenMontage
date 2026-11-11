@@ -187,7 +187,10 @@ class AzureTTS(BaseTool):
         # Well under real-time for typical narration segments.
         return 10.0
 
-    def _host(self) -> str:
+    def _host(self, inputs: dict[str, Any] | None = None) -> str:
+        override = str((inputs or {}).get("api_url") or "").strip()
+        if override:
+            return override.rstrip("/").removesuffix("/cognitiveservices/v1")
         endpoint = os.environ.get("AZURE_TTS_ENDPOINT")
         if endpoint:
             return endpoint.rstrip("/")
@@ -247,7 +250,7 @@ class AzureTTS(BaseTool):
         ext = "wav" if container == "wav" else "mp3"
 
         ssml = self._build_ssml(inputs, voice)
-        url = f"{self._host()}/cognitiveservices/v1"
+        url = f"{self._host(inputs)}/cognitiveservices/v1"
         headers = {
             "Ocp-Apim-Subscription-Key": api_key,
             "Content-Type": "application/ssml+xml",

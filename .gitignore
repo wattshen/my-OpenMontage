@@ -62,6 +62,9 @@ internal/
 .claude/memory/
 .claude/settings.local.json
 
+# Local voice / TTS settings written by the Backlot settings page
+config/voice.yaml
+
 # Agent skills lock (local install tracking)
 skills-lock.json
 

@@ -331,13 +331,16 @@ class FalElevenLabsTTS(BaseTool):
             "Content-Type": "application/json",
         }
         try:
+            fal_base = str(inputs.get("api_url") or "").strip().rstrip("/") or (
+                "https://queue.fal.run"
+            )
             if job.get("tool") != self.name or self._MODELS.get(
                 job.get("model_name")
             ) != job.get("model"):
                 raise ValueError("Invalid ElevenLabs fal resume job")
             if payload is not None:
                 response = requests.post(
-                    f"https://queue.fal.run/{job['model']}",
+                    f"{fal_base}/{job['model']}",
                     headers=headers,
                     json=payload,
                     timeout=30,
@@ -351,7 +354,10 @@ class FalElevenLabsTTS(BaseTool):
                 save_job(inputs.get("job_path"), job)
             for field in ("status_url", "response_url"):
                 url = urlparse(job[field])
-                if url.scheme != "https" or url.netloc != "queue.fal.run":
+                if url.scheme != "https" or url.netloc not in {
+                    urlparse(fal_base).netloc,
+                    "queue.fal.run",
+                }:
                     raise ValueError("Invalid fal job URL")
             deadline = time.monotonic() + self._MAX_WAIT_SECONDS
             while True:

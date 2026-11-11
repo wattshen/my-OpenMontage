@@ -7,6 +7,9 @@ the tool file in tools/audio/; no changes to this selector are needed.
 
 from __future__ import annotations
 
+import json
+import os
+from pathlib import Path
 from typing import Any
 
 from tools.base_tool import (
@@ -156,8 +159,30 @@ class TTSSelector(BaseTool):
             },
             "preferred_provider": {
                 "type": "string",
-                "description": "Provider name or 'auto'. Valid values are discovered at runtime from the registry.",
+                "description": (
+                    "Provider name, 'auto', or 'scored'. 'auto' honors the project's "
+                    "tts_scenario / tts_provider first, then config/voice.yaml, then "
+                    "OPENMONTAGE_TTS_PROVIDER. 'scored' always uses the ranking and "
+                    "ignores those defaults."
+                ),
                 "default": "auto",
+            },
+            "scenario": {
+                "type": "string",
+                "description": (
+                    "Scenario id from config/voice.yaml (zh-production, "
+                    "en-multilingual, free-draft, expressive, long-batch, "
+                    "subtitle-sync, avatar, voice-clone). 'auto' or empty falls back to the "
+                    "project's tts_scenario."
+                ),
+            },
+            "project_id": {
+                "type": "string",
+                "description": "Project id; used to read the project's tts_provider policy.",
+            },
+            "project_dir": {
+                "type": "string",
+                "description": "Project directory; alternative to project_id for policy lookup.",
             },
             "allowed_providers": {
                 "type": "array",
@@ -203,8 +228,9 @@ class TTSSelector(BaseTool):
         candidates = self._providers()
         if not candidates:
             return 0.0
+        scenario_spec = self._scenario_spec(inputs)
         tool, _ = self._select_best_tool(
-            inputs, candidates, self._prepare_task_context(inputs)
+            inputs, candidates, self._prepare_task_context(inputs), scenario_spec
         )
         return tool.estimate_cost(inputs) if tool else 0.0
 
@@ -215,6 +241,7 @@ class TTSSelector(BaseTool):
         from tools.provider_routing import filter_explicit_route
 
         candidates = filter_explicit_route(inputs, self._providers())
+        scenario_spec = self._scenario_spec(inputs)
 
         # Rank mode — return scored provider rankings without generating
         if inputs.get("operation") == "rank":
@@ -229,7 +256,9 @@ class TTSSelector(BaseTool):
             )
 
         # Normal generation — use scored selection
-        tool, score = self._select_best_tool(inputs, candidates, task_context)
+        tool, score = self._select_best_tool(
+            inputs, candidates, task_context, scenario_spec
+        )
         if tool is None:
             return ToolResult(success=False, error="No TTS provider available.")
 
@@ -237,6 +266,7 @@ class TTSSelector(BaseTool):
             adapted = self._adapt_inputs(tool, inputs)
         except (ValueError, TypeError) as exc:
             return ToolResult(success=False, error=str(exc))
+        self._apply_voice_defaults(tool, adapted, scenario_spec)
         result = tool.execute(adapted)
         if result.success:
             result.data.setdefault("selected_tool", tool.name)
@@ -291,11 +321,76 @@ class TTSSelector(BaseTool):
             adapted["output_format"] = "wav"
         return adapted
 
+    @staticmethod
+    def _apply_voice_defaults(
+        tool: BaseTool,
+        inputs: dict[str, Any],
+        scenario_spec: dict[str, Any] | None = None,
+    ) -> None:
+        """Fill provider model/voice defaults and scenario voice settings."""
+        from lib.voice_config import load_voice_config
+
+        config = load_voice_config()
+        provider = tool.provider
+        props = tool.input_schema.get("properties", {})
+        defaults = (config.get("defaults") or {}).get(provider) or {}
+        scenario = scenario_spec or {}
+        scenario_active = scenario.get("provider") == provider
+        scenario_model = ""
+        scenario_endpoint = ""
+        scenario_voice = ""
+        scenario_ref_audio = ""
+        scenario_ref_text = ""
+        if scenario_active:
+            scenario_model = str(scenario.get("model") or "")
+            scenario_endpoint = str(scenario.get("endpoint") or "")
+            scenario_voice = str(scenario.get("voice") or "")
+            scenario_ref_audio = str(scenario.get("ref_audio_path") or "")
+            scenario_ref_text = str(scenario.get("ref_text") or "")
+
+        if scenario_endpoint and not inputs.get("api_url"):
+            inputs["api_url"] = scenario_endpoint
+
+        model_field = (
+            "model" if "model" in props
+            else "model_id" if "model_id" in props
+            else None
+        )
+        if model_field and not inputs.get("model") and not inputs.get("model_id"):
+            model = scenario_model or defaults.get("model")
+            if model:
+                inputs[model_field] = model
+
+        # An explicit voice always wins over the scenario/default voice.
+        if any(inputs.get(field) for field in ("voice", "voice_id", "reference_id")):
+            return
+
+        if scenario_ref_audio and provider == "amd_cloud" and "ref_audio_path" in props:
+            inputs["ref_audio_path"] = scenario_ref_audio
+            if scenario_ref_text and "ref_text" in props:
+                inputs["ref_text"] = scenario_ref_text
+            return
+
+        if scenario_voice:
+            for field in ("reference_id", "voice_id", "voice"):
+                if field in props:
+                    inputs[field] = scenario_voice
+                    break
+            return
+
+        voice = defaults.get("voice")
+        if voice:
+            for field in ("voice", "voice_id", "reference_id"):
+                if field in props:
+                    inputs[field] = voice
+                    break
+
     def _select_best_tool(
         self,
         inputs: dict[str, Any],
         candidates: list[BaseTool],
         task_context: dict[str, Any],
+        scenario_spec: dict[str, Any] | None = None,
     ) -> tuple[BaseTool | None, object]:
         """Select the best TTS provider using scored ranking."""
         from lib.scoring import rank_providers
@@ -304,6 +399,30 @@ class TTSSelector(BaseTool):
 
         candidates = filter_explicit_route(inputs, candidates)
         preferred = inputs.get("preferred_provider", "auto")
+        if preferred == "auto":
+            if scenario_spec:
+                preferred = str(scenario_spec.get("provider") or "auto")
+            else:
+                project_preferred = self._project_tts_provider(inputs)
+                if project_preferred == "auto":
+                    preferred = "scored"
+                elif project_preferred:
+                    preferred = project_preferred
+                else:
+                    from lib.voice_config import load_voice_config
+
+                    voice_config = load_voice_config()
+                    configured = str(voice_config.get("default_provider") or "auto")
+                    if configured == "scored":
+                        preferred = "scored"
+                    elif configured and configured != "auto":
+                        preferred = configured
+                    else:
+                        preferred = (
+                            os.environ.get("OPENMONTAGE_TTS_PROVIDER", "").strip() or "auto"
+                        )
+        if preferred == "scored":
+            preferred = "auto"
         allowed = set(inputs.get("allowed_providers") or [])
         if allowed:
             candidates = [tool for tool in candidates if tool.provider in allowed]
@@ -331,6 +450,71 @@ class TTSSelector(BaseTool):
                 return tool_by_name[score_item.tool_name], score_item
 
         return None, None
+
+    @staticmethod
+    def _project_dir_from_inputs(inputs: dict[str, Any]) -> Path | None:
+        """Locate the project directory without requiring an explicit project_dir."""
+        raw_dir = inputs.get("project_dir")
+        if raw_dir:
+            path = Path(str(raw_dir))
+            return path if path.is_dir() else None
+
+        project_id = inputs.get("project_id")
+        if project_id:
+            from lib.paths import PROJECTS_DIR
+
+            path = PROJECTS_DIR / str(project_id)
+            return path if path.is_dir() else None
+
+        raw_output = inputs.get("output_path")
+        if raw_output:
+            parts = Path(str(raw_output)).parts
+            if "projects" in parts:
+                index = parts.index("projects")
+                if index + 1 < len(parts):
+                    path = Path(*parts[: index + 2])
+                    return path if path.is_dir() else None
+        return None
+
+    @classmethod
+    def _project_request(cls, inputs: dict[str, Any]) -> dict[str, Any]:
+        """Read the project's request sheet, falling back to project.json."""
+        project_dir = cls._project_dir_from_inputs(inputs)
+        if project_dir is None:
+            return {}
+        for filename in ("project_request.json", "project.json"):
+            path = project_dir / filename
+            if not path.is_file():
+                continue
+            try:
+                document = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(document, dict):
+                return document
+        return {}
+
+    @classmethod
+    def _project_tts_provider(cls, inputs: dict[str, Any]) -> str | None:
+        """Read the project's legacy provider override."""
+        value = cls._project_request(inputs).get("tts_provider")
+        return value.strip() if isinstance(value, str) and value.strip() else None
+
+    @classmethod
+    def _scenario_spec(cls, inputs: dict[str, Any]) -> dict[str, Any] | None:
+        """Resolve an explicit or project-level scenario to provider/model."""
+        value = str(inputs.get("scenario") or "").strip()
+        if value == "auto":
+            value = ""
+        if not value:
+            project_value = cls._project_request(inputs).get("tts_scenario")
+            if isinstance(project_value, str) and project_value.strip() != "auto":
+                value = project_value.strip()
+        if not value:
+            return None
+        from lib.voice_config import get_scenario
+
+        return get_scenario(value)
 
     def _prepare_task_context(self, inputs: dict[str, Any]) -> dict[str, Any]:
         from lib.scoring import normalize_task_context

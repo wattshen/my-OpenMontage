@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Backlot — 选题工作台</title>
+<link rel="stylesheet" href="/ui/board.css">
+</head>
+<body class="research-page">
+<div class="wrap">
+  <header class="slate">
+    <div>
+      <h1>选题工作台</h1>
+    </div>
+    <span class="chip" id="runCount">加载中…</span>
+    <div class="spacer"></div>
+  </header>
+  <section class="tp-section">
+    <div class="tp-section-head">
+      <span class="rd-sec-num">01</span>
+      <h2 class="rd-sec-title">执行策略</h2>
+      <span class="rd-sec-sub">按策略采集竞品视频并转成文字稿</span>
+      <div class="spacer"></div>
+      <button class="tp-login" type="button" id="douyinLogin">抖音登录</button>
+    </div>
+    <form class="tp-form" id="runForm">
+      <label class="nf-field tp-strategy">
+        <span class="nf-label">策略</span>
+        <select id="strategySelect"></select>
+      </label>
+      <div class="tp-fields" id="strategyFields"></div>
+      <div class="tp-submit-wrap">
+        <button class="nf-submit" type="submit" id="runBtn">开始执行</button>
+        <span class="tp-form-msg" id="formMsg"></span>
+      </div>
+    </form>
+  </section>
+  <section class="tp-section">
+    <div class="tp-section-head">
+      <span class="rd-sec-num">02</span>
+      <h2 class="rd-sec-title">执行结果</h2>
+      <span class="rd-sec-sub" id="resultMeta"></span>
+    </div>
+    <div class="tp-runs" id="runs"></div>
+    <div id="results"><p class="hint">还没有执行记录。选一个策略开始。</p></div>
+  </section>
+</div>
+<script type="module" src="/ui/menu.js"></script>
+<script type="module" src="/ui/topics.js"></script>
+</body>
+</html>

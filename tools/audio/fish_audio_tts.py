@@ -373,7 +373,8 @@ class FishAudioTTS(BaseTool):
             "model": model,
         }
 
-        response = requests.post(self.API_URL, headers=headers, json=body, timeout=120)
+        url = str(inputs.get("api_url") or "").strip() or self.API_URL
+        response = requests.post(url, headers=headers, json=body, timeout=120)
         response.raise_for_status()
         audio_content = response.content
 

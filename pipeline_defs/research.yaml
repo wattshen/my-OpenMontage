@@ -1,0 +1,24 @@
+name: research
+version: "1.0"
+description: >-
+  Pre-project research workspace. Produces a research brief before a production
+  pipeline is selected, so the project can be started with informed choices.
+category: custom
+stability: beta
+default_checkpoint_policy: guided
+
+stages:
+  - name: research
+    skill: pipelines/explainer/research-director
+    produces:
+      - research_brief
+    tools_available: []
+    checkpoint_required: true
+    human_approval_default: true
+    review_focus:
+      - Topic landscape mapped with concrete sources
+      - Research objects and questions answered or explicitly left open
+      - Viable angles and recommended production direction are grounded in findings
+    success_criteria:
+      - Schema-valid research_brief artifact
+      - Sources are specific and citable

@@ -113,9 +113,11 @@ class HeyGenTTS(SpeechAPI):
         }
         payload["model"] = model
         streaming = inputs.get("stream", False)
-        r = self._post(
+        tts_url = str(inputs.get("api_url") or "").strip().rstrip("/") or (
             "https://api.heygen.com/v3/models/audio/tts"
-            + ("/stream" if streaming else ""),
+        )
+        r = self._post(
+            tts_url + ("/stream" if streaming else ""),
             headers=headers,
             json=payload,
             stream=streaming,
