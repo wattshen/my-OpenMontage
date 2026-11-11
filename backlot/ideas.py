@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -41,6 +42,10 @@ def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
+def _urls(value: str) -> set[str]:
+    return {part.rstrip("/").lower() for part in re.split(r"[\s,]+", value or "") if part}
+
+
 def list_ideas() -> list[dict[str, Any]]:
     with _lock:
         items = _read()
@@ -65,6 +70,11 @@ def add_idea(title: str, note: str = "", source: str = "") -> dict[str, Any]:
     }
     with _lock:
         items = _read()
+        sources = _urls(item["source"])
+        if sources:
+            for existing in items:
+                if sources & _urls(existing.get("source") or ""):
+                    return {**existing, "duplicate": True}
         items.append(item)
         _write(items)
     return item

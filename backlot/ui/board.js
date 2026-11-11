@@ -12,11 +12,19 @@ const app = document.getElementById("app");
 const modal = document.getElementById("modal");
 const player = document.getElementById("player");
 
+player.addEventListener("ended", () => {
+  document.querySelectorAll(".asset-row.is-playing").forEach((row) => row.classList.remove("is-playing"));
+});
+
 const THEME_KEY = "backlot.theme";
 let currentTheme = localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark";
 let state = null;
 let projectChoices = [];
-let selectedStage = null;   // stage drawer open for this stage name
+let selectedStage = null;   // stage selected for the 阶段成果 tab
+let boardTab = "todo";      // board tab under the stage rail
+let artifactFormat = "card"; // "card" | "json" — 阶段成果 view mode
+let briefTab = "sources";    // research_brief tab: sources | points | angles
+let openConcepts = null;     // Set of expanded proposal option ids
 let activeRender = 0;
 let replay = null;          // {t0, t1, t, playing} — replay mode when non-null
 let firstPaint = true;
@@ -250,8 +258,30 @@ function renderProjectPicker(s) {
   }, item.title || item.project_id)));
 
   return el("label", { class: "project-picker" },
-    el("span", {}, "项目"),
+    el("span", {}, "当前项目"),
     select,
+  );
+}
+
+function renderRenderPicker(s) {
+  const renders = s.media.renders;
+  if (!renders.length) return null;
+  if (activeRender >= renders.length) activeRender = 0;
+  const select = el("select", {
+    "aria-label": "选择成片版本",
+    onchange: (event) => {
+      activeRender = Number(event.target.value);
+      render();
+    },
+  }, renders.map((r, i) => el("option", {
+    value: String(i),
+    selected: i === activeRender ? "selected" : null,
+  }, `${r.path.split("/").pop()} · ${fmtStamp(r.mtime)}`)));
+  return el("div", { class: "render-picker" },
+    el("span", { class: "rp-label" }, "成片版本"),
+    select,
+    el("span", { class: "rp-count" },
+      `${renders.length} 个版本 · ${(renders[activeRender].size / 1048576).toFixed(1)}M`),
   );
 }
 
@@ -294,15 +324,11 @@ function renderSlate(s) {
         class: pct > 90 ? "crit" : pct > 75 ? "warn" : "", style: `width:${pct}%`,
       })));
     }
-    cost.append(el("div", { class: "label" }, "生成支出"));
   }
 
   return el("header", { class: "slate board-slate" },
-    el("div", { class: "slate-picker-row" },
-      renderProjectPicker(s),
-    ),
     el("div", { class: "slate-main-row" },
-      el("h1", {}, s.title),
+      renderProjectPicker(s),
       ...chips,
       s.started === false
         ? el("button", { class: "btn-new", type: "button", onclick: openStartProject }, "启动项目")
@@ -348,25 +374,55 @@ function renderRail(s) {
       : st.status === "failed" ? "failed" : "";
     const icon = STAGE_ICONS[st.status] || String(pendingIndex);
     if (!STAGE_ICONS[st.status]) pendingIndex += 1;
+    const subText = (st.undeclared ? `${stageSub(st)} · 未声明` : stageSub(st))
+      .replace(/\s*\n\s*/g, " · ");
     const node = el("div", {
       class: `stage ${cls}${selectedStage === st.name ? " selected" : ""}${st.undeclared ? " undeclared" : ""}`,
       title: st.undeclared ? `"${st.name}" 已运行，但当前管线清单中没有声明` : null,
-      onclick: () => toggleDrawer(st.name),
+      onclick: () => selectStage(st.name),
     },
       el("span", { class: "line" }),
       el("span", { class: "node" }, icon),
       el("span", { class: "name" }, stageLabel(st.name)),
-      el("span", { class: "sub", style: "white-space:pre-line" },
-        st.undeclared ? `${stageSub(st)}\n未声明`.trim() : stageSub(st)),
+      el("span", { class: "sub" }, subText),
     );
     rail.append(node);
   }
   return rail;
 }
 
-function toggleDrawer(stageName) {
-  selectedStage = selectedStage === stageName ? null : stageName;
+function selectStage(stageName) {
+  selectedStage = stageName;
+  boardTab = "artifacts";
   render();
+}
+
+function showStageOutput(stageName, format) {
+  selectedStage = stageName;
+  artifactFormat = format;
+  boardTab = "artifacts";
+  render();
+  requestAnimationFrame(() => {
+    document.querySelector(".board-tabs-wrap")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+}
+
+function focusApproval() {
+  const awaiting = state && state.stages.find((x) => x.status === "awaiting_human");
+  if (awaiting) selectedStage = awaiting.name;
+  render();
+  requestAnimationFrame(() => {
+    document.querySelector(".approval-review")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+}
+
+function currentStageName(s) {
+  const active = s.stages.find((st) => st.status === "in_progress")
+    || s.stages.find((st) => st.status === "awaiting_human");
+  if (active) return active.name;
+  const completed = [...s.stages].reverse().find((st) => st.status === "completed");
+  const fallback = completed || s.stages[0];
+  return fallback ? fallback.name : null;
 }
 
 const STAGE_ARTIFACTS = {
@@ -409,52 +465,6 @@ function reviewSummaryText(review) {
     nested.review_focus_met != null ? `评审重点 ${statusLabel(nested.review_focus_met)}` : null,
     nested.schema_validation ? `结构校验 ${statusLabel(nested.schema_validation)}` : null,
   ].filter(Boolean).join(" · ");
-}
-
-function renderDrawer(s) {
-  if (!selectedStage) return null;
-  const st = s.stages.find((x) => x.name === selectedStage);
-  if (!st) return null;
-
-  const body = el("div", { class: "drawer-body" });
-
-  if (st.review) {
-    const metrics = reviewMetrics(st.review);
-    const summary = reviewSummaryText(st.review);
-    body.append(el("div", { class: "findings", style: "margin-bottom:12px" },
-      el("span", { class: `f ${metrics.critical ? "crit" : ""}` }, `${metrics.critical} 个严重`),
-      el("span", { class: `f ${metrics.suggestions ? "sugg" : ""}` }, `${metrics.suggestions} 条建议`),
-      el("span", { class: "f" }, `${metrics.nitpicks} 条小问题`),
-      summary ? el("span", { style: "font-size:calc(11.5px * var(--fs-scale));color:var(--text-2);margin-left:8px" }, summary) : null,
-    ));
-  }
-
-  const names = artifactNamesForStage(st);
-  let shown = false;
-  for (const name of names) {
-    const artifact = s.artifacts[name];
-    if (!artifact) continue;
-    shown = true;
-    body.append(
-      el("div", { class: "d-cat", style: "font-family:var(--mono);font-size:calc(9.5px * var(--fs-scale));color:var(--text-3);letter-spacing:.1em;text-transform:uppercase;margin:6px 0 4px" }, name),
-      el("pre", {}, JSON.stringify(artifact, null, 2)),
-    );
-  }
-  if (!shown) {
-    body.append(el("div", { class: "hint" },
-      st.status === "pending" ? "该阶段还没有运行。" : "磁盘上找不到该阶段的标准工件。"));
-  }
-
-  return el("div", { class: "drawer" },
-    el("div", { class: "drawer-head" },
-      el("h3", {}, `${stageLabel(st.name)} — ${statusLabel(st.status)}`),
-      st.gate_skipped ? el("span", { class: "gate-chip" }, "⚑ 跳过审批") : null,
-      st.versions > 1 ? el("span", { class: "ver-chip" }, `v${st.versions}`) : null,
-      st.timestamp ? el("span", { class: "meta", style: "font-family:var(--mono);font-size:calc(10.5px * var(--fs-scale));color:var(--text-3)" }, st.timestamp) : null,
-      el("span", { class: "close", onclick: () => toggleDrawer(st.name) }, "关闭 ✕"),
-    ),
-    body,
-  );
 }
 
 // ---------------------------------------------------------------------------
@@ -563,6 +573,165 @@ function genericArtifactSummary(artifact) {
   return [reviewFacts(facts), ...items].filter(Boolean);
 }
 
+function renderCutTable(cuts) {
+  const head = el("div", { class: "cut-row cut-head" },
+    el("span", {}, "剪辑点"),
+    el("span", {}, "时间"),
+    el("span", {}, "时长"),
+    el("span", {}, "理由"),
+    el("span", {}, "转场"),
+  );
+  const rows = cuts.map((cut) => {
+    const inS = Number(cut.in_seconds);
+    const outS = Number(cut.out_seconds);
+    const hasTime = Number.isFinite(inS) && Number.isFinite(outS);
+    const tin = cut.transition_in;
+    const tout = cut.transition_out;
+    const transition = [tin, tout && tout !== tin ? tout : null].filter(Boolean).join(" → ") || "—";
+    return el("div", { class: "cut-row" },
+      el("span", { class: "cut-id" }, cut.id || "—"),
+      el("span", {}, hasTime ? `${fmtDuration(inS)}–${fmtDuration(outS)}` : "—"),
+      el("span", {}, hasTime ? `${(outS - inS).toFixed(1)}s` : "—"),
+      el("span", { title: cut.reason || "" }, shortText(cut.reason || "—", 80)),
+      el("span", { class: "cut-trans", title: transition }, transition),
+    );
+  });
+  return el("div", { class: "cut-table" }, head, ...rows);
+}
+
+function renderAssetTable(assets) {
+  const head = el("div", { class: "asset-row asset-head" },
+    el("span", {}, "素材"),
+    el("span", {}, "类型"),
+    el("span", {}, "场景"),
+    el("span", {}, "时长"),
+    el("span", {}, "来源工具"),
+    el("span", {}, "文件"),
+  );
+  const rows = assets.map((asset) => {
+    const path = asset.path || "";
+    const playable = /\.(mp3|wav|m4a|ogg)$/i.test(path);
+    const pathCell = el("span", {
+      class: `asset-path${playable ? " is-playable" : ""}`,
+      title: playable ? `点击播放：${path}` : path,
+    }, path || "—");
+    if (playable) {
+      pathCell.onclick = () => {
+        const row = pathCell.parentElement;
+        if (player.dataset.assetPath === path && !player.paused) {
+          player.pause();
+          row.classList.remove("is-playing");
+          return;
+        }
+        document.querySelectorAll(".asset-row.is-playing").forEach((item) => item.classList.remove("is-playing"));
+        player.src = mediaURL(projectId, path);
+        player.dataset.assetPath = path;
+        row.classList.add("is-playing");
+        player.play().catch(() => row.classList.remove("is-playing"));
+      };
+    }
+    return el("div", { class: "asset-row" },
+      el("span", { class: "asset-id" }, asset.id || "—"),
+      el("span", {}, asset.type || "—"),
+      el("span", {}, asset.scene_id || "—"),
+      el("span", {}, asset.duration_seconds != null ? fmtDuration(asset.duration_seconds) : "—"),
+      el("span", { class: "asset-source" }, asset.source_tool || asset.provider || "—"),
+      pathCell,
+    );
+  });
+  return el("div", { class: "asset-table" }, head, ...rows);
+}
+
+function renderConceptList(options, selectedId) {
+  if (!openConcepts) openConcepts = new Set(selectedId ? [selectedId] : []);
+  return el("div", { class: "concept-list" }, options.map((option) => {
+    const id = option.id || "";
+    const open = openConcepts.has(id);
+    const metaText = [
+      option.narrative_structure,
+      option.target_platform,
+      option.target_duration_seconds ? fmtDuration(option.target_duration_seconds) : null,
+      option.tone,
+    ].filter(Boolean).join(" · ");
+    const head = el("button", {
+      class: `concept-head${open ? " is-open" : ""}`,
+      type: "button",
+      "aria-expanded": String(open),
+      onclick: () => {
+        if (openConcepts.has(id)) openConcepts.delete(id);
+        else openConcepts.add(id);
+        render();
+      },
+    },
+      el("span", { class: "concept-title" }, option.title || option.id || ""),
+      id === selectedId ? el("span", { class: "concept-selected" }, "已选") : null,
+      el("span", { class: "concept-caret" }, open ? "−" : "+"),
+    );
+    if (!open) {
+      return el("div", { class: `concept${id === selectedId ? " is-selected" : ""}` }, head,
+        option.hook ? el("p", { class: "concept-hook" }, option.hook) : null);
+    }
+    return el("div", { class: `concept${id === selectedId ? " is-selected" : ""}` }, head,
+      el("div", { class: "concept-body" },
+        option.hook ? el("p", {}, option.hook) : null,
+        option.core_message ? el("p", { class: "concept-core" }, option.core_message) : null,
+        option.key_points && option.key_points.length
+          ? el("ul", { class: "concept-points" }, ...option.key_points.map((point) => el("li", {}, point)))
+          : null,
+        option.visual_approach
+          ? el("p", { class: "concept-field" }, el("b", {}, "视觉方案"), option.visual_approach)
+          : null,
+        metaText ? el("p", { class: "concept-meta" }, metaText) : null,
+        option.cta
+          ? el("p", { class: "concept-field" }, el("b", {}, "CTA"), option.cta)
+          : null,
+        option.why_this_works
+          ? el("p", { class: "concept-field" }, el("b", {}, "为什么成立"), option.why_this_works)
+          : null,
+        option.grounded_in && option.grounded_in.length
+          ? el("p", { class: "concept-meta" }, `依据 ${option.grounded_in.join(" · ")}`)
+          : null,
+      ));
+  }));
+}
+
+function renderDataPointTable(points, showTitle = true) {
+  const head = el("div", { class: "brief-row brief-head" },
+    el("span", {}, "数据点"),
+    el("span", {}, "来源"),
+    el("span", {}, "可信度"),
+  );
+  const rows = points.map((point) => el("div", { class: "brief-row" },
+    el("span", { class: "brief-claim" }, point.claim || "—"),
+    el("span", { class: "brief-src", title: point.source_url || "" }, point.source_name || "—"),
+    el("span", { class: "brief-cred" }, point.credibility || "—"),
+  ));
+  return el("div", { class: "brief-table" },
+    showTitle ? el("div", { class: "brief-block-title" }, `数据点 · ${points.length}`) : null,
+    head, ...rows);
+}
+
+function renderSourceList(sources, showTitle = true) {
+  return el("div", { class: "brief-block" },
+    showTitle ? el("div", { class: "brief-block-title" }, `来源 · ${sources.length}`) : null,
+    ...sources.map((source) => el("div", { class: "brief-source" },
+      el("a", { href: source.url || "#", target: "_blank", rel: "noreferrer" },
+        source.title || source.url || "—"),
+      el("span", { class: "brief-src-meta" },
+        [source.reliability, source.used_for].filter(Boolean).join(" · ")),
+    )));
+}
+
+function renderAngleList(angles, showTitle = true) {
+  return el("div", { class: "brief-block" },
+    showTitle ? el("div", { class: "brief-block-title" }, `切入角度 · ${angles.length}`) : null,
+    ...angles.map((angle) => el("div", { class: "brief-angle" },
+      el("div", { class: "brief-angle-title" }, angle.name || ""),
+      angle.hook ? el("p", {}, angle.hook) : null,
+      angle.why_now ? el("p", { class: "brief-why" }, angle.why_now) : null,
+    )));
+}
+
 function artifactReviewContent(name, artifact) {
   if (name === "brief") {
     return [
@@ -587,7 +756,7 @@ function artifactReviewContent(name, artifact) {
         reviewFact("预估成本", cost.total_estimated_usd != null ? fmtMoney(cost.total_estimated_usd) : null),
         reviewFact("方案", Array.isArray(artifact.concept_options) ? artifact.concept_options.length : null),
       ]),
-      titledItems(artifact.concept_options, selected),
+      renderConceptList(artifact.concept_options || [], selected),
       (artifact.selected_concept || {}).rationale
         ? el("p", { class: "approval-rationale" },
           el("b", {}, "选择原因  "), shortText(artifact.selected_concept.rationale))
@@ -595,14 +764,28 @@ function artifactReviewContent(name, artifact) {
     ].filter(Boolean);
   }
   if (name === "research_brief") {
+    const angles = Array.isArray(artifact.angles_discovered) ? artifact.angles_discovered : [];
+    const points = Array.isArray(artifact.data_points) ? artifact.data_points : [];
+    const sources = Array.isArray(artifact.sources) ? artifact.sources : [];
+    const tabs = [
+      { key: "sources", label: "来源", count: sources.length },
+      { key: "points", label: "数据点", count: points.length },
+      { key: "angles", label: "角度", count: angles.length },
+    ];
+    const current = tabs.some((tab) => tab.key === briefTab) ? briefTab : "sources";
     return [
-      artifact.topic ? el("p", { class: "approval-lead" }, artifact.topic) : null,
-      reviewFacts([
-        reviewFact("来源", Array.isArray(artifact.sources) ? artifact.sources.length : null),
-        reviewFact("数据点", Array.isArray(artifact.data_points) ? artifact.data_points.length : null),
-        reviewFact("角度", Array.isArray(artifact.angles_discovered) ? artifact.angles_discovered.length : null),
-      ]),
-      titledItems(artifact.angles_discovered),
+      artifact.research_date
+        ? el("p", { class: "brief-date" }, `调研日期 ${artifact.research_date}`)
+        : null,
+      artifact.research_summary ? el("p", { class: "brief-summary" }, artifact.research_summary) : null,
+      el("div", { class: "brief-tabs" }, tabs.map((tab) => el("button", {
+        class: `brief-tab${tab.key === current ? " is-active" : ""}`,
+        type: "button",
+        onclick: () => { briefTab = tab.key; render(); },
+      }, `${tab.label} ${tab.count}`))),
+      current === "sources" ? renderSourceList(sources, false)
+        : current === "points" ? renderDataPointTable(points, false)
+        : renderAngleList(angles, false),
     ].filter(Boolean);
   }
   if (name === "script") {
@@ -637,17 +820,18 @@ function artifactReviewContent(name, artifact) {
         reviewFact("类型", types.join(", ")),
         reviewFact("生成成本", artifact.total_cost_usd != null ? fmtMoney(artifact.total_cost_usd) : null),
       ]),
-      titledItems(assets),
+      assets.length ? renderAssetTable(assets) : null,
       el("p", { class: "approval-guidance" }, "批准合成前，请在下方胶片条中检查每个生成版本。"),
     ].filter(Boolean);
   }
   if (name === "edit_decisions") {
+    const cuts = Array.isArray(artifact.cuts) ? artifact.cuts : [];
     return [
       reviewFacts([
-        reviewFact("剪辑点", Array.isArray(artifact.cuts) ? artifact.cuts.length : null),
+        reviewFact("剪辑点", cuts.length || null),
         reviewFact("运行时", runtimeLabel(artifact.render_runtime || (artifact.metadata || {}).render_runtime)),
       ]),
-      titledItems(artifact.cuts),
+      cuts.length ? renderCutTable(cuts) : null,
     ].filter(Boolean);
   }
   if (name === "render_report") {
@@ -660,12 +844,33 @@ function artifactReviewContent(name, artifact) {
     ].filter(Boolean);
   }
   if (name === "publish_log") {
+    const entries = Array.isArray(artifact.entries) ? artifact.entries : [];
     return [
-      reviewFacts([reviewFact("发布目标", Array.isArray(artifact.entries) ? artifact.entries.length : null)]),
-      titledItems((artifact.entries || []).map((entry) => ({
-        title: entry.platform || entry.destination || "发布目标",
-        description: [entry.status ? statusLabel(entry.status) : null, entry.url].filter(Boolean).join(" · "),
-      }))),
+      reviewFacts([reviewFact("发布目标", entries.length || null)]),
+      ...entries.map((entry) => {
+        const meta = entry.metadata_used || {};
+        const chapters = Array.isArray(meta.chapters) ? meta.chapters : [];
+        return el("div", { class: "publish-entry" },
+          el("div", { class: "publish-head" },
+            el("b", {}, entry.platform || entry.destination || "发布目标"),
+            entry.status ? el("span", { class: "publish-status" }, statusLabel(entry.status)) : null,
+            entry.visibility ? el("span", { class: "publish-meta" }, entry.visibility) : null,
+            entry.timestamp ? el("span", { class: "publish-meta" }, fmtDateTime(entry.timestamp)) : null,
+          ),
+          entry.export_path ? el("div", { class: "publish-path" }, entry.export_path) : null,
+          meta.title ? el("div", { class: "publish-title" }, meta.title) : null,
+          meta.description ? el("p", { class: "publish-desc" }, meta.description) : null,
+          meta.hashtags && meta.hashtags.length
+            ? el("div", { class: "publish-tags" }, meta.hashtags.join("  "))
+            : null,
+          chapters.length
+            ? el("div", { class: "publish-chapters" },
+              el("span", { class: "publish-sub" }, `章节 · ${chapters.length}`),
+              ...chapters.map((chapter) =>
+                el("span", {}, `${fmtDuration(chapter.start_seconds)} ${chapter.title || ""}`)))
+            : null,
+        );
+      }),
     ].filter(Boolean);
   }
   return genericArtifactSummary(artifact);
@@ -689,6 +894,8 @@ function artifactReviewTitle(name, artifact, s) {
 function renderApprovalReview(s) {
   const awaiting = s.stages.find((item) => item.status === "awaiting_human");
   if (!awaiting) return null;
+  // The approval card belongs to 当前待办 only — each tab shows its own content.
+  if (boardTab !== "todo") return null;
 
   const names = artifactNamesForStage(awaiting);
   const entries = names
@@ -734,7 +941,7 @@ function renderApprovalReview(s) {
       el("span", {}, nextStage
         ? `批准后进入：${stageLabel(nextStage.name)}。`
         : "这是最后一处审批关口。"),
-      el("button", { type: "button", onclick: () => toggleDrawer(awaiting.name) }, "查看完整工件"),
+      el("button", { type: "button", onclick: () => showStageOutput(awaiting.name, "json") }, "查看完整工件"),
     ),
   );
 }
@@ -782,11 +989,10 @@ modal.addEventListener("click", (e) => { if (e.target === modal) closeModal(); }
 // right rail: decisions, activity
 // ---------------------------------------------------------------------------
 
-function renderDecisions(s) {
+function decisionEntries(s) {
   const log = s.artifacts.decision_log;
   const decisions = (log && log.decisions) || [];
-  if (!decisions.length) return null;
-  const body = el("div", { class: "panel-body" });
+  if (!decisions.length) return [];
   // Collapse by category+subject: a decision that changed mid-run (e.g. voice
   // openai_onyx → chirp3) is superseded by the later entry — show the CURRENT
   // choice, not the first one recorded, and mark that it was revised.
@@ -796,8 +1002,11 @@ function renderDecisions(s) {
     const prev = current.get(key);
     current.set(key, { d, order: i, revised: prev ? prev.revised + 1 : 0 });
   });
-  const shown = [...current.values()].sort((a, b) => b.order - a.order).slice(0, 8);
-  for (const { d, revised } of shown) {
+  return [...current.values()].sort((a, b) => b.order - a.order).slice(0, 8);
+}
+
+function decisionRows(s) {
+  return decisionEntries(s).map(({ d, revised }) => {
     const selLabel = (() => {
       // Prefer the human label of the selected option over its bare id.
       const opt = (d.options_considered || []).find((o) => (o.option_id ?? o.label) === d.selected);
@@ -805,30 +1014,30 @@ function renderDecisions(s) {
     })();
     const alts = (d.options_considered || [])
       .filter((o) => (o.option_id ?? o.label) !== d.selected && (o.option_id || o.label));
-    body.append(el("div", { class: "decision" },
+    const stageEntry = s.stages.find((item) => item.name === d.stage);
+    const stamp = d.timestamp || (stageEntry && stageEntry.timestamp);
+    const when = stamp ? fmtDateTime(stamp) : "";
+    return el("div", { class: "decision" },
       el("div", { class: "d-cat" }, `${decisionCategoryLabel(d.category)}${d.confidence ? ` · ${d.confidence}` : ""}`,
-        revised ? el("span", { class: "d-revised" }, " · 已修改") : null),
+        revised ? el("span", { class: "d-revised" }, " · 已修改") : null,
+        when ? el("span", { class: "d-time" }, when) : null),
       el("div", { class: "d-pick" }, `${d.subject || ""} `, el("span", { class: "arrow" }, "→"), ` ${selLabel}`),
       d.reason ? el("div", { class: "d-why" }, d.reason) : null,
       alts.length ? el("div", { class: "d-alt" }, "同时考虑： ",
         alts.slice(0, 3).map((o, i) => [i ? " · " : "", el("s", {}, o.label || o.option_id)]).flat()) : null,
-    ));
-  }
-  return el("div", { class: "panel" },
-    el("div", { class: "panel-head" }, el("h2", {}, "决策记录"), el("span", { class: "meta" }, "decision_log.json")),
-    body);
+    );
+  });
 }
 
-function renderActivity(s) {
+function activityRows(s) {
   const events = s.events || [];
-  if (!events.length) return null;
-  const body = el("div", { class: "panel-body" });
+  if (!events.length) return [];
   // A start is "running" only until a later finish/error for the same
   // tool+scene closes it — closed starts are dropped (the finish row tells
   // the story), unmatched starts render as live. Counted (not keyed-single)
   // so parallel runs of the same tool on the same scene stay visible.
   const open = new Map(); // key -> {count, ev}
-  const rows = [];
+  const eventsToShow = [];
   for (const ev of events) {
     const key = `${ev.tool}:${ev.scene_id || ""}`;
     if (ev.event === "start") {
@@ -842,12 +1051,13 @@ function renderActivity(s) {
         slot.count -= 1;
         if (slot.count <= 0) open.delete(key);
       }
-      rows.push(ev);
+      eventsToShow.push(ev);
     }
   }
-  for (const slot of open.values()) rows.push(slot.ev);
-  rows.sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
-  for (const ev of rows.slice(-10).reverse()) {
+  for (const slot of open.values()) eventsToShow.push(slot.ev);
+  eventsToShow.sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+  const rows = [];
+  for (const ev of eventsToShow.slice(-10).reverse()) {
     let statusEl;
     if (ev.event === "finish") {
       statusEl = el("span", { class: `status ${ev.success === false ? "err" : "ok"}` },
@@ -857,16 +1067,201 @@ function renderActivity(s) {
     } else {
       statusEl = el("span", { class: "status run" }, "● 运行中");
     }
-    body.append(el("div", { class: "act-row" },
+    rows.push(el("div", { class: "act-row" },
       el("span", { class: "t" }, fmtClock(ev.ts)),
       el("span", { class: "tool" }, ev.tool || ""),
       el("span", { class: "target" }, ev.scene_id || ""),
       statusEl,
     ));
   }
-  return el("div", { class: "panel" },
-    el("div", { class: "panel-head" }, el("h2", {}, "活动"), el("span", { class: "meta" }, "events.jsonl")),
+  return rows;
+}
+
+function renderActivityPanel(s) {
+  const rows = activityRows(s);
+  const bar = renderReplayBar(state);
+  const list = rows.length
+    ? el("div", { class: "activity-list" }, ...rows)
+    : el("div", { class: "tab-empty" }, "还没有活动记录。");
+  return el("div", {}, bar, list);
+}
+
+// ---------------------------------------------------------------------------
+// board tabs: todo, stage artifacts, activity, decision log
+// ---------------------------------------------------------------------------
+
+function todoItems(s) {
+  const items = [];
+  for (const st of s.stages) {
+    const label = stageLabel(st.name);
+    if (st.status === "awaiting_human") {
+      items.push({ stage: st.name, label, kind: "等待审批", text: "在聊天中回复审批意见后继续" });
+    } else if (st.status === "in_progress" && st.stalled) {
+      items.push({
+        stage: st.name, label, kind: "可能停滞",
+        text: `${st.stalled_minutes} 分钟无活动，建议向代理询问状态`,
+      });
+    } else if (st.status === "in_progress") {
+      const done = st.partial_progress && st.partial_progress.completed_scene_ids;
+      items.push({
+        stage: st.name, label, kind: "进行中",
+        text: Array.isArray(done) ? `${done.length} 个场景已完成` : "代理正在推进该阶段",
+      });
+    } else if (st.status === "failed") {
+      items.push({
+        stage: st.name, label, kind: "失败",
+        text: st.error ? String(st.error).slice(0, 120) : "阶段失败，需要处理",
+      });
+    }
+  }
+  return items;
+}
+
+const ARTIFACT_VISUALS = {
+  script: renderScriptCard,
+  scene_plan: renderStoryboard,
+  asset_manifest: renderFoundMedia,
+  render_report: renderRenders,
+};
+
+function stageArtifactNames(s, stageName) {
+  const st = s.stages.find((x) => x.name === stageName);
+  if (!st) return [];
+  return artifactNamesForStage(st).filter((n) => s.artifacts[n]);
+}
+
+function artifactText(artifact) {
+  if (artifact == null) return "";
+  if (typeof artifact === "string") return artifact;
+  try {
+    return JSON.stringify(artifact, null, 2);
+  } catch {
+    return String(artifact);
+  }
+}
+
+function artifactVisual(s, name) {
+  const renderer = ARTIFACT_VISUALS[name];
+  return renderer ? renderer(s) : null;
+}
+
+function formatButton(mode, label) {
+  return el("button", {
+    class: `artifact-format${artifactFormat === mode ? " is-active" : ""}`,
+    type: "button",
+    onclick: () => {
+      artifactFormat = mode;
+      render();
+    },
+  }, label);
+}
+
+function stageSummaryCard(s, name, artifact) {
+  return el("article", { class: "stage-artifact-card" },
+    el("div", { class: "artifact-kicker" }, name),
+    el("h3", {}, artifactReviewTitle(name, artifact, s)),
+    ...artifactReviewContent(name, artifact),
+  );
+}
+
+function tabButton(key, label, count) {
+  return el("button", {
+    class: `set-tab${boardTab === key ? " is-active" : ""}`,
+    type: "button",
+    onclick: () => {
+      if (key !== "activity" && replay) clearReplay();
+      boardTab = key;
+      render();
+    },
+  }, label, count ? el("span", { class: "tab-count" }, String(count)) : null);
+}
+
+function renderTodoPanel(s) {
+  const items = todoItems(s);
+  if (!items.length) return el("div", { class: "tab-empty" }, "当前没有待办事项。");
+  return el("div", {}, ...items.map((item) =>
+    el("div", {
+      class: "todo-row",
+      title: item.kind === "等待审批" ? "点击查看审批内容" : "点击打开该阶段详情",
+      onclick: item.kind === "等待审批" ? focusApproval : () => selectStage(item.stage),
+    },
+      el("span", { class: "todo-stage" }, item.label),
+      el("span", { class: "todo-kind" }, item.kind),
+      el("span", { class: "todo-text" }, item.text),
+    )));
+}
+
+function renderArtifactsPanel(s) {
+  const st = s.stages.find((x) => x.name === selectedStage);
+  if (!st) return el("div", { class: "tab-empty" }, "点击上方进度条中的阶段，查看该阶段的产出。");
+  const names = stageArtifactNames(s, selectedStage);
+  if (!names.length) return el("div", { class: "tab-empty" }, `${stageLabel(st.name)}阶段还没有产出。`);
+  const meta = [
+    statusLabel(st.status),
+    st.versions > 1 ? `v${st.versions}` : null,
+    st.timestamp ? fmtClock(st.timestamp) : null,
+  ].filter(Boolean);
+  const isRenderReport = names.includes("render_report");
+  const renders = s.media.renders;
+  const currentRender = isRenderReport && renders.length
+    ? renders[Math.min(activeRender, renders.length - 1)]
+    : null;
+  const body = el("div", { class: "stage-output-body" });
+  for (const name of names) {
+    const artifact = s.artifacts[name];
+    const block = el("div", { class: "artifact-block" });
+    if (artifactFormat === "json") {
+      block.append(
+        el("div", { class: "artifact-kicker" }, name),
+        el("pre", { class: "artifact-text" }, artifactText(artifact)),
+      );
+    } else {
+      const visual = artifactVisual(s, name);
+      block.append(visual
+        ? el("div", { class: "artifact-visual" }, visual)
+        : stageSummaryCard(s, name, artifact));
+    }
+    body.append(block);
+  }
+  return el("div", {},
+    el("div", { class: "stage-output-head" },
+      isRenderReport
+        ? el("span", { class: "stage-output-title" }, currentRender ? currentRender.path.split("/").pop() : "")
+        : el("span", { class: "stage-output-title" }, stageLabel(st.name)),
+      isRenderReport
+        ? el("span", { class: "stage-output-meta" },
+          currentRender ? `${fmtStamp(currentRender.mtime)} · ${(currentRender.size / 1048576).toFixed(1)} MB` : "")
+        : el("span", { class: "stage-output-meta" }, meta.join(" · ")),
+      el("div", { class: "artifact-formats" },
+        formatButton("card", "卡片"),
+        formatButton("json", "JSON"),
+      ),
+    ),
     body);
+}
+
+function renderDecisionsPanel(s) {
+  const rows = decisionRows(s);
+  if (!rows.length) return el("div", { class: "tab-empty" }, "还没有决策记录。");
+  return el("div", {}, ...rows);
+}
+
+function renderBoardTabs(s) {
+  const decisions = decisionEntries(s).length;
+  const activity = activityRows(s).length;
+  const panel = boardTab === "artifacts" ? renderArtifactsPanel(s)
+    : boardTab === "activity" ? renderActivityPanel(s)
+    : boardTab === "decisions" ? renderDecisionsPanel(s)
+    : renderTodoPanel(s);
+  return el("section", { class: "board-tabs-wrap" },
+    el("div", { class: "board-tabs" },
+      tabButton("todo", "当前待办", todoItems(s).length),
+      tabButton("artifacts", "阶段成果", selectedStage ? stageArtifactNames(s, selectedStage).length : 0),
+      tabButton("activity", "活动", activity),
+      tabButton("decisions", "决策记录", decisions),
+    ),
+    el("div", { class: "board-tab-body" }, panel),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1021,12 +1416,36 @@ function renderStoryboard(s) {
     el("div", { class: "section-title" }, "分镜板",
       el("span", { class: "meta" },
         `${board.scenes.length} 个场景${board.total_duration_seconds ? ` · ${fmtDuration(board.total_duration_seconds)}` : ""} · 卡片宽度按时长变化`)),
+    el("div", { class: "strip-legend" },
+      ...[
+        ["textcard", "文字卡（纯排版）"],
+        ["bespoke", "定制（代码合成）"],
+        ["missing", "缺素材"],
+        ["approved", "已生成素材"],
+        ["generating", "生成中"],
+      ].map(([kind, label]) => el("span", { class: "legend-item" },
+        el("i", { class: `legend-swatch ${kind}` }), label))),
     el("div", { class: "strip-outer" }, strip));
 }
 
 // ---------------------------------------------------------------------------
 // renders + degraded media
 // ---------------------------------------------------------------------------
+
+function fmtStamp(epochSeconds) {
+  if (!epochSeconds) return "";
+  const d = new Date(epochSeconds * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function fmtDateTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
 
 function renderRenders(s) {
   const renders = s.media.renders;
@@ -1051,18 +1470,7 @@ function renderRenders(s) {
     video.setAttribute("preload", "metadata");
     if (wasPlaying) video.autoplay = true;
   }
-  const versions = el("div", { class: "render-meta" },
-    renders.map((r, i) => el("span", {
-      class: `v${i === activeRender ? " active" : ""}`,
-      onclick: () => { activeRender = i; render(); },
-    }, `${r.path.split("/").pop()}${r.at_root ? " · 根目录" : ""}`)),
-    el("span", { style: "margin-left:auto" }, `${(current.size / 1048576).toFixed(1)} MB`),
-  );
-  return el("div", {},
-    el("div", { class: "section-title" }, "成片",
-      el("span", { class: "meta" }, `${renders.length} 个版本`)),
-    el("div", { class: "render-hero" }, video),
-    versions);
+  return el("div", { class: "render-hero" }, video);
 }
 
 function renderFoundMedia(s) {
@@ -1236,10 +1644,14 @@ function startReplay() {
 }
 
 function stopReplay() {
+  clearReplay();
+  render();
+}
+
+function clearReplay() {
   replay = null;
   clearTimeout(replayTimer);
   document.body.classList.remove("replaying");
-  render();
 }
 
 function toggleReplayPlay() {
@@ -1273,48 +1685,29 @@ function tickReplay() {
 function render() {
   if (!state) return;
   const s = replay ? stateAt(state, replay.t) : state;
+  if (!selectedStage || !s.stages.some((st) => st.name === selectedStage)) {
+    selectedStage = currentStageName(s);
+  }
   document.title = `Backlot 看板 — ${s.title}`;
   document.body.classList.toggle("first", firstPaint);
   firstPaint = false;
   app.innerHTML = "";
   app.append(renderSlate(s));
-  app.append(renderRail(s));
-  const replayBar = renderReplayBar(state);
-  if (replayBar) app.append(replayBar);
-  const drawer = renderDrawer(s);
-  if (drawer) app.append(drawer);
+  const renderPicker = renderRenderPicker(s);
+  if (renderPicker) app.append(renderPicker);
   const awaitingNotice = renderAwaitingNotice(s);
   if (awaitingNotice) app.append(awaitingNotice);
+  app.append(renderRail(s));
+  app.append(renderBoardTabs(s));
   const noState = renderNoState(s);
   if (noState) app.append(noState);
 
   const main = el("div", { class: "main-col" });
   const approvalReview = renderApprovalReview(s);
   if (approvalReview) main.append(approvalReview);
-  const script = renderScriptCard(s);
-  if (script) main.append(script);
-  const aside = el("aside", {});
-  const decisions = renderDecisions(s);
-  const activity = renderActivity(s);
-  if (decisions) aside.append(decisions);
-  if (activity) aside.append(activity);
 
-  // Media sections live INSIDE the main column so a tall decisions rail
-  // never pushes them below the fold — the column flows beside the rail.
-  const storyboard = renderStoryboard(s);
-  const found = renderFoundMedia(s);
-  const renders = renderRenders(s);
-
-  if (approvalReview || script || decisions || activity) {
-    for (const section of [storyboard, found, renders]) {
-      if (section) main.append(section);
-    }
-    const hasAside = Boolean(decisions || activity);
-    app.append(el("div", { class: `board${hasAside ? "" : " solo"}` }, main, hasAside ? aside : null));
-  } else {
-    for (const section of [storyboard, found, renders]) {
-      if (section) app.append(section);
-    }
+  if (main.childNodes.length) {
+    app.append(el("div", { class: "board solo" }, main));
   }
 }
 

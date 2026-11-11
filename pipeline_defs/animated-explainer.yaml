@@ -162,7 +162,7 @@ stages:
       - Schema-valid scene_plan with required_assets per scene
       - At least 3 different scene types used
       - At least 2 data visualization scenes (bar_chart, line_chart, pie_chart, kpi_grid, comparison, diagram)
-      - Overlay coverage: overlays array is non-empty and covers at least 30% of total duration
+      - "Overlay coverage: overlays array is non-empty and covers at least 30% of total duration"
 
   - name: assets
     skill: pipelines/explainer/asset-director

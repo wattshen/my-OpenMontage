@@ -363,6 +363,16 @@ async function boot() {
   try {
     strategies = await getJSON("/api/topics/strategies");
     initStrategies();
+    const keyword = new URLSearchParams(location.search).get("keyword");
+    if (keyword) {
+      strategySelect.value = "bilibili_keyword";
+      renderFields();
+      const input = fieldsEl.querySelector('[name="keyword"]');
+      if (input) {
+        input.value = keyword;
+        input.focus();
+      }
+    }
   } catch (err) {
     formMsg.textContent = `策略加载失败：${err.message}`;
   }

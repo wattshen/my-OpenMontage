@@ -383,11 +383,14 @@ def create_app() -> FastAPI:
         return await asyncio.to_thread(list_ideas)
 
     @app.post("/api/ideas", status_code=201)
-    async def create_idea(body: IdeaBody) -> dict:
+    async def create_idea(body: IdeaBody) -> Any:
         try:
-            return await asyncio.to_thread(add_idea, body.title, body.note, body.source)
+            idea = await asyncio.to_thread(add_idea, body.title, body.note, body.source)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+        if idea.get("duplicate"):
+            return JSONResponse(status_code=200, content=idea)
+        return idea
 
     @app.patch("/api/ideas/{idea_id}")
     async def patch_idea(idea_id: str, body: IdeaUpdateBody) -> dict:

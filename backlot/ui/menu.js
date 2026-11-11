@@ -17,6 +17,7 @@ menu.className = "bl-menu";
 menu.id = "blMenu";
 menu.innerHTML = `
   <button class="bl-menu-close" type="button" aria-label="关闭导航">关闭</button>
+  <button class="bl-menu-collapse" type="button" aria-label="收起导航">«</button>
   <a class="bl-brand" href="/" aria-label="Backlot 项目库">
     <span class="bl-brand-mark" aria-hidden="true">B</span>
     <span class="bl-brand-copy">
@@ -25,9 +26,9 @@ menu.innerHTML = `
     </span>
   </a>
   <nav class="bl-nav" aria-label="主导航">
-    <a href="/research" data-nav="research">调研库</a>
     <a href="/topics" data-nav="topics">选题工作台</a>
     <a href="/ideas" data-nav="ideas">选题池</a>
+    <a href="/research" data-nav="research">调研库</a>
     <a href="/" data-nav="library">项目库</a>
     <a href="${boardHref}" data-nav="project">项目看板</a>
     <a href="/settings" data-nav="settings">设置</a>
@@ -61,9 +62,24 @@ function setOpen(open) {
   toggle.setAttribute("aria-expanded", String(open));
 }
 
-toggle.addEventListener("click", () => setOpen(!menu.classList.contains("open")));
+const MENU_COLLAPSED_KEY = "backlot.menuCollapsed";
+const isDrawer = () => window.matchMedia("(max-width: 820px)").matches;
+
+function setCollapsed(collapsed) {
+  document.body.classList.toggle("menu-collapsed", collapsed);
+  localStorage.setItem(MENU_COLLAPSED_KEY, collapsed ? "1" : "0");
+  toggle.setAttribute("aria-expanded", String(!collapsed));
+}
+
+if (localStorage.getItem(MENU_COLLAPSED_KEY) === "1") setCollapsed(true);
+
+toggle.addEventListener("click", () => {
+  if (isDrawer()) setOpen(!menu.classList.contains("open"));
+  else setCollapsed(false);
+});
 backdrop.addEventListener("click", () => setOpen(false));
 menu.querySelector(".bl-menu-close").addEventListener("click", () => setOpen(false));
+menu.querySelector(".bl-menu-collapse").addEventListener("click", () => setCollapsed(true));
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") setOpen(false);
 });

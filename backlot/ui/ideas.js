@@ -63,17 +63,34 @@ function openIdeaModal(onCreated) {
 
   const error = el("p", { class: "nf-error" });
   const title = el("input", { type: "text", required: "required", placeholder: "例如：本地部署到底值不值" });
-  const source = el("input", { type: "text", placeholder: "账号、链接或灵感来源" });
   const note = el("textarea", { rows: "3", placeholder: "一句话说清这个选题的角度，或它要回答的问题" });
-  const submit = el("button", { class: "nf-submit", type: "submit" }, "加入选题池");
+  const submit = el("button", { class: "nf-submit", type: "submit" }, "记录到选题池");
   const cancel = el("button", { class: "nf-cancel", type: "button", onclick: closeIdeaModal }, "取消");
 
+  const sources = el("div", { class: "nf-links" });
+  const addSource = el("button", { class: "nf-link-add", type: "button", onclick: () => addSourceRow() }, "＋ 添加来源链接");
+
+  function addSourceRow() {
+    const row = el("div", { class: "nf-link-row" });
+    const input = el("input", { type: "text", placeholder: "https://…（看到它的地方）" });
+    const remove = el("button", { class: "nf-link-remove", type: "button", "aria-label": "删除这条来源链接" }, "×");
+    remove.addEventListener("click", () => {
+      if (sources.querySelectorAll(".nf-link-row").length === 1) input.value = "";
+      else row.remove();
+    });
+    row.append(input, remove);
+    sources.append(row);
+    input.focus();
+  }
+  addSourceRow();
+
   const form = el("form", { class: "nf-form" },
-    el("div", { class: "nf-row" },
-      el("label", { class: "nf-field" }, el("span", { class: "nf-label" }, "选题名 *"), title),
-      el("label", { class: "nf-field" }, el("span", { class: "nf-label" }, "来源"), source),
-    ),
+    el("label", { class: "nf-field" }, el("span", { class: "nf-label" }, "选题名 *"), title),
     el("label", { class: "nf-field" }, el("span", { class: "nf-label" }, "说明 / 角度"), note),
+    el("label", { class: "nf-field" },
+      el("span", { class: "nf-label" }, "来源链接"),
+      el("div", { class: "nf-links-box" }, sources, addSource),
+    ),
     error,
     el("div", { class: "nf-actions" }, cancel, submit),
   );
@@ -83,14 +100,25 @@ function openIdeaModal(onCreated) {
     error.textContent = "";
     submit.disabled = true;
     try {
+      const source = [...sources.querySelectorAll("input")]
+        .map((input) => input.value.trim())
+        .filter(Boolean)
+        .join("\n");
       const res = await fetch("/api/ideas", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: title.value, note: note.value, source: source.value }),
+        body: JSON.stringify({ title: title.value, note: note.value, source }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         throw new Error(data.detail || `${res.status} 保存失败`);
+      }
+      const data = await res.json().catch(() => ({}));
+      if (data.duplicate) {
+        error.classList.add("is-note");
+        error.textContent = `这条来源已在选题池里：“${data.title}”（${ago(data.updated_at) || "早先"}加入）`;
+        submit.disabled = false;
+        return;
       }
       closeIdeaModal();
       await onCreated();
@@ -104,8 +132,8 @@ function openIdeaModal(onCreated) {
     el("span", { class: "modal-close", onclick: closeIdeaModal }, "ESC · 关闭"),
     el("div", { class: "modal-page" },
       el("div", { class: "nf-card" },
-        el("h2", { class: "nf-title" }, "新选题"),
-        el("p", { class: "nf-sub" }, "先记下来源和角度；决定做了再点“立项”。"),
+        el("h2", { class: "nf-title" }, "记录灵感"),
+        el("p", { class: "nf-sub" }, "只做记录，不会建项目；决定做了再点“立项”。"),
         form,
       ),
     ),
@@ -141,7 +169,7 @@ function render(rows) {
   count.textContent = `${rows.length} 个选题`;
   app.innerHTML = "";
   if (!rows.length) {
-    app.append(el("p", { class: "hint" }, "选题池是空的。点右上角“＋ 新选题”记下第一个想法。"));
+    app.append(el("p", { class: "hint" }, "选题池是空的。点右上角“＋ 记录灵感”，或从选题工作台把看中的视频加进来。"));
     return;
   }
 
@@ -162,6 +190,10 @@ function render(rows) {
     } else {
       actions.append(el("button", { class: "idea-act", type: "button", onclick: () => startIdea(idea) }, "立项"));
     }
+    actions.append(el("button", {
+      class: "idea-act", type: "button",
+      onclick: () => { location.href = `/topics?keyword=${encodeURIComponent(idea.title)}`; },
+    }, "扫同题"));
     actions.append(el("button", { class: "idea-del", type: "button", onclick: () => removeIdea(idea) }, "删除"));
 
     body.append(el("tr", {},
@@ -170,7 +202,7 @@ function render(rows) {
         el("div", { class: "rs-sub" }, idea.id),
       ),
       el("td", { class: "idea-note" }, idea.note || "—"),
-      el("td", { class: "idea-source" }, idea.source || "—"),
+      el("td", { class: "idea-source" }, sourceLinks(idea.source)),
       el("td", {}, statusPill(idea.status)),
       el("td", { class: "idea-time" }, ago(idea.updated_at) || "—"),
       el("td", {}, actions),
@@ -183,6 +215,22 @@ function render(rows) {
       body,
     ),
   ));
+}
+
+function sourceLinks(value) {
+  const urls = (value || "").split(/\s+/).filter(Boolean);
+  if (!urls.length) return "—";
+  const box = el("div", { class: "idea-links" });
+  for (const url of urls) {
+    let label = url;
+    try {
+      const parsed = new URL(url);
+      const tail = parsed.pathname.length > 1 ? parsed.pathname.slice(0, 16) : "";
+      label = parsed.hostname.replace(/^www\./, "") + tail;
+    } catch (err) { /* keep the raw text */ }
+    box.append(el("a", { class: "idea-link", href: url, target: "_blank", rel: "noreferrer", title: url }, label));
+  }
+  return box;
 }
 
 async function refresh() {
