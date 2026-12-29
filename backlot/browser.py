@@ -42,7 +42,10 @@ if (!found.length) {
   await page.waitForTimeout(5000);
   found = await collectLinks();
 }
-let result = { author: (await page.title()).replace(" - 抖音", ""), links: found.slice(0, __LIMIT__) };
+let result = {
+  author: (await page.title()).replace(/\\s*-\\s*抖音\\s*$/, "").replace(/的抖音$/, ""),
+  links: found.slice(0, __LIMIT__),
+};
 """
 
 _VIDEO_JS = """() => {
@@ -84,6 +87,27 @@ let result = { items };
 """
 
 _LOGIN_JS = """await page.goto("https://www.douyin.com/", { timeout: 45000 });
+await page.waitForTimeout(3000);
+let result = { ok: true };
+"""
+
+_BILI_SUBS_JS = """(async () => {
+const out = {};
+for (const bvid of __BVIDS__) {
+  try {
+    const v = await (await fetch("https://api.bilibili.com/x/web-interface/view?bvid=" + bvid, { credentials: "include" })).json();
+    const pages = (v.data && v.data.pages) || [];
+    const cid = pages.length ? pages[0].cid : (v.data && v.data.cid);
+    if (!cid) { out[bvid] = ""; continue; }
+    const p = await (await fetch("https://api.bilibili.com/x/player/v2?bvid=" + bvid + "&cid=" + cid, { credentials: "include" })).json();
+    const subs = (p.data && p.data.subtitle && p.data.subtitle.subtitles) || [];
+    out[bvid] = subs.length ? (subs[0].subtitle_url || "") : "";
+  } catch (e) { out[bvid] = ""; }
+}
+return out;
+})()"""
+
+_BILI_LOGIN_JS = """await page.goto("https://www.bilibili.com/", { timeout: 45000 });
 await page.waitForTimeout(3000);
 let result = { ok: true };
 """
@@ -154,3 +178,22 @@ def douyin_videos(links: list[str]) -> list[dict[str, Any]]:
 def open_login() -> str:
     _run(_LOGIN_JS, finish='await task.finish({ keep: ["p1"] });', timeout=120)
     return "已在 ego 浏览器打开抖音：完成扫码登录后，直接回来执行"
+
+
+def bili_subtitle_urls(bvids: list[str]) -> dict[str, str]:
+    """在已登录的 B 站页面里取字幕地址；跨域取 JSON 交给 requests。"""
+    if not bvids:
+        return {}
+    expr = _BILI_SUBS_JS.replace("__BVIDS__", json.dumps(bvids))
+    body = (
+        'await page.goto("https://www.bilibili.com/", { timeout: 45000 });\n'
+        "await page.waitForTimeout(1500);\n"
+        f"const urls = await page.evaluate({json.dumps(expr)});\n"
+        "let result = { urls };\n"
+    )
+    return (_run(body).get("urls")) or {}
+
+
+def open_bili_login() -> str:
+    _run(_BILI_LOGIN_JS, finish='await task.finish({ keep: ["p1"] });', timeout=120)
+    return "已在 ego 浏览器打开 B 站：扫码登录后，直接回来执行"

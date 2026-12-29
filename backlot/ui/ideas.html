@@ -3,14 +3,14 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Backlot — 选题池</title>
+<title>OpenMontage — 参考库</title>
 <link rel="stylesheet" href="/ui/board.css">
 </head>
 <body class="research-page">
 <div class="wrap">
   <header class="slate">
     <div>
-      <h1>选题池</h1>
+      <h1>参考库</h1>
     </div>
     <span class="chip" id="count">加载中…</span>
     <div class="spacer"></div>
@@ -22,6 +22,14 @@
 </div>
 <div class="modal-bg" id="ideaModal"></div>
 <div class="modal-bg" id="newProjectModal"></div>
+<div class="drawer-backdrop" id="drawerBackdrop" hidden></div>
+<aside class="idea-drawer" id="ideaDrawer" aria-hidden="true">
+  <header class="idea-drawer-head">
+    <div class="idea-drawer-title" id="drawerTitle"></div>
+    <button class="idea-drawer-close" id="drawerClose" type="button">关闭</button>
+  </header>
+  <div class="idea-drawer-body" id="drawerBody"></div>
+</aside>
 <script type="module" src="/ui/menu.js"></script>
 <script type="module" src="/ui/ideas.js"></script>
 </body>

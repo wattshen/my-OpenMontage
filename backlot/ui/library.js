@@ -1,9 +1,31 @@
-import { el, fmtAgo, getJSON, pipelineLabel, stageLabel, statusLabel, subscribe, thumbURL } from "/ui/lib.js";
-import { bindNewProjectModal, closeNewProject, field, openNewProject } from "/ui/new-project.js";
+import { el, fmtAgo, getJSON, pipelineLabel, poll, stageLabel, statusLabel, thumbURL } from "/ui/lib.js";
+import { bindNewProjectModal, copyText, openNewProject, starterPrompt } from "/ui/new-project.js";
 
 const grid = document.getElementById("grid");
+const searchInput = document.getElementById("libSearchInput");
 const THEME_KEY = "backlot.theme";
 let currentTheme = localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark";
+let query = "";
+
+function matchesQuery(p, q) {
+  const hay = [p.title, p.project_id, p.series, pipelineLabel(p.pipeline_type)]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  return q.split(/\s+/).every((token) => hay.includes(token));
+}
+
+searchInput.addEventListener("input", () => {
+  query = searchInput.value;
+  render().catch(console.error);
+});
+
+document.getElementById("libSearchClear").addEventListener("click", () => {
+  searchInput.value = "";
+  query = "";
+  render().catch(console.error);
+  searchInput.focus();
+});
 
 function applyTheme(theme) {
   currentTheme = theme === "light" ? "light" : "dark";
@@ -58,7 +80,7 @@ function card(p) {
 
   const meta = el("div", { class: "lb-meta" },
     el("span", { class: "chip" }, pipelineLabel(p.pipeline_type)),
-    p.started === false ? el("span", { class: "chip" }, "待启动") : null,
+    p.started === false ? el("span", { class: "chip" }, "调研中") : null,
     p.scene_count ? el("span", { class: "chip" }, `${p.scene_count} 个场景`) : null,
     p.render_count ? el("span", { class: "chip" }, `${p.render_count} 个成片`) : null,
     el("span", { class: "when" }, fmtAgo(p.last_activity)),
@@ -68,15 +90,29 @@ function card(p) {
   if (p.started === false) qs.set("start", "1");
   if (new URLSearchParams(location.search).has("static")) qs.set("static", "1");
   const href = `/p/${p.project_id}${qs.toString() ? `?${qs}` : ""}`;
-  return el("a", { class: `lib-card${p.live ? " live-card" : ""}`, href, style: "text-decoration:none;color:inherit" },
-    poster,
-    el("div", { class: "lib-body" },
-      el("h3", {}, (p.title || p.project_id).toUpperCase()),
-      meta,
-      p.stage_states.length ? miniRail(p.stage_states) : null,
-      p.started === false ? el("span", { class: "lib-start" }, "启动项目 →") : null,
+
+  const copy = el("button", { class: "lb-copy", type: "button", title: "复制继续执行的指令" }, "复制指令");
+  copy.addEventListener("click", async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const ok = await copyText(starterPrompt(p.project_id, p.pipeline_type || "animated-explainer"));
+    copy.textContent = ok ? "已复制" : "复制失败";
+    setTimeout(() => { copy.textContent = "复制指令"; }, 1800);
+  });
+
+  const fresh = !p.has_pipeline_state && p.pipeline_type !== "unknown";
+  const node = el("div", { class: `lib-card${p.live ? " live-card" : ""}` },
+    el("a", { class: "lib-card-link", href },
+      poster,
+      el("div", { class: "lib-body" },
+        el("h3", {}, (p.title || p.project_id).toUpperCase()),
+        meta,
+        !fresh && p.stage_states.length ? miniRail(p.stage_states) : null,
+      ),
     ),
   );
+  if (fresh) node.append(el("div", { class: "lb-foot" }, copy));
+  return node;
 }
 
 // ---------------------------------------------------------------------------
@@ -94,72 +130,10 @@ function afterCreate() {
   render().catch(console.error);
 }
 
-async function openStartPicker() {
-  let pending = [];
-  try {
-    pending = (await getJSON("/api/projects")).filter((p) => p.started === false);
-  } catch (err) {
-    pending = [];
-  }
-  if (pending.length === 1) {
-    location.href = `/p/${encodeURIComponent(pending[0].project_id)}?start=1`;
-    return;
-  }
-
-  const bg = document.getElementById("newProjectModal");
-  bg.innerHTML = "";
-  bg.classList.add("open");
-
-  let body;
-  if (pending.length) {
-    const select = el("select", { name: "project_id" });
-    for (const p of pending) {
-      select.append(el("option", { value: p.project_id }, p.title || p.project_id));
-    }
-    const form = el("form", { class: "nf-form" },
-      field("选择调研项目", select),
-      el("div", { class: "nf-actions" },
-        el("button", { class: "nf-cancel", type: "button", onclick: closeNewProject }, "取消"),
-        el("button", { class: "nf-submit", type: "submit" }, "继续"),
-      ),
-    );
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      location.href = `/p/${encodeURIComponent(select.value)}?start=1`;
-    });
-    body = form;
-  } else {
-    body = el("div", {},
-      el("p", { class: "nf-sub" }, "还没有待启动的调研项目。先新调研，拿到报告后再启动。"),
-      el("div", { class: "nf-actions" },
-        el("button", { class: "nf-cancel", type: "button", onclick: closeNewProject }, "关闭"),
-        el("button", { class: "nf-submit", type: "button", onclick: () => {
-          closeNewProject();
-          openNewProject({ onCreated: afterCreate });
-        } }, "去新调研"),
-      ),
-    );
-  }
-
-  bg.append(
-    el("span", { class: "modal-close", onclick: closeNewProject }, "ESC · 关闭"),
-    el("div", { class: "modal-page" },
-      el("div", { class: "nf-card" },
-        el("h2", { class: "nf-title" }, "启动项目"),
-        el("p", { class: "nf-sub" }, pending.length
-          ? "选择一个已创建的调研项目，补充制作信息后启动。"
-          : "当前没有可启动的调研项目。"),
-        body,
-      ),
-    ),
-  );
-}
-
 if (!isStatic) {
   document.querySelector(".theme-toggle").before(
     el("div", { class: "lib-actions" },
       el("button", { class: "btn-new", type: "button", onclick: () => openNewProject({ onCreated: afterCreate }) }, "＋ 新调研"),
-      el("button", { class: "btn-start", type: "button", onclick: openStartPicker }, "启动项目"),
     ),
   );
   bindNewProjectModal();
@@ -244,25 +218,36 @@ function renderNav(current, bySeries, view) {
 }
 
 async function render() {
-  const projects = await getJSON("/api/projects");
+  const all = await getJSON("/api/projects");
+  const q = query.trim().toLowerCase();
+  const projects = q ? all.filter((p) => matchesQuery(p, q)) : all;
   const { items, bySeries } = group(projects);
+  const { bySeries: navBySeries } = group(all);
   const current = params.get("series");
   const view = params.get("view");
   const shown = current ? (bySeries.get(current) || []) : projects;
 
   document.getElementById("title").textContent = current ? current.toUpperCase() : (view === "series" ? "剧集" : "项目库");
-  document.title = current ? `Backlot — ${current}` : "Backlot — 项目库";
+  document.title = current ? `OpenMontage — ${current}` : "OpenMontage — 项目库";
   document.getElementById("count").textContent = current
     ? `${shown.length} 个项目`
-    : `${projects.length} 个项目` + (bySeries.size ? ` · ${bySeries.size} 个剧集` : "");
+    : `${projects.length} 个项目` + (!q && bySeries.size ? ` · ${bySeries.size} 个剧集` : "");
   const liveCount = shown.filter((p) => p.live).length;
   const badge = document.getElementById("liveBadge");
   badge.classList.toggle("idle", liveCount === 0);
   document.getElementById("liveText").textContent = liveCount ? `${liveCount} 个运行中` : "空闲";
-  renderNav(current, bySeries, view);
+  renderNav(current, navBySeries, view);
 
   grid.innerHTML = "";
   const empty = document.getElementById("empty");
+  document.getElementById("libSearch").hidden = all.length === 0;
+  if (q) {
+    const list = current ? shown : projects;
+    empty.textContent = `没有匹配“${query.trim()}”的项目。`;
+    empty.style.display = list.length ? "none" : "block";
+    for (const p of list) grid.append(card(p));
+    return;
+  }
   if (current) {
     empty.textContent = `剧集 "${current}" 中还没有项目。`;
     empty.style.display = shown.length ? "none" : "block";
@@ -284,5 +269,5 @@ async function render() {
 
 render().catch(console.error);
 if (!isStatic) {
-  subscribe("/api/library/events", () => render().catch(console.error));
+  poll(5000, () => render().catch(console.error));
 }

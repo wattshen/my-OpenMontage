@@ -11,7 +11,7 @@ Start-Process -FilePath "D:\code\my-openmontage\.venv\Scripts\python.exe" `
 
 3002 Studio
 Stop-Process -Id (Get-NetTCPConnection -LocalPort 3002 -State Listen).OwningProcess -Force
-cd D:\code\my-openmontage\projects\local-llm-deployment-30s\hyperframes
+cd D:\output\openmontage\local-llm-deployment-30s\hyperframes
 npx hyperframes preview --port 3002 --no-open
 
 

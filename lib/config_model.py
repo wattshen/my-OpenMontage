@@ -60,6 +60,7 @@ class PathsConfig(BaseModel):
     styles_dir: str = "styles"
     skills_dir: str = "skills"
     output_dir: str = "output"
+    projects_dir: str = "projects"
 
 
 class OpenMontageConfig(BaseModel):

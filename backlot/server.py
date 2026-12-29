@@ -24,20 +24,20 @@ from pydantic import BaseModel, Field
 
 from backlot.ideas import add_idea, delete_idea, list_ideas, update_idea
 from backlot.topics import (
+    RUNS_DIR,
     cancel_run,
     create_run,
+    get_media,
     get_run,
+    get_srt,
     get_transcript,
     list_runs,
-    list_strategies,
 )
 from backlot.state import (
     PROJECTS_DIR,
     REPO_ROOT,
     list_projects,
-    list_research,
     load_board_state,
-    research_detail,
     series_from_disk,
     summarize_project,
 )
@@ -131,6 +131,8 @@ class NewProjectBody(BaseModel):
     tts_scenario: str = "auto"
     tts_provider: str = "auto"
     references: list[str] = []
+    source_ideas: list[dict[str, Any]] = []
+    background: Optional[dict[str, Any]] = None
 
 
 class StartProjectBody(BaseModel):
@@ -195,8 +197,14 @@ class IdeaUpdateBody(BaseModel):
 
 
 class TopicRunBody(BaseModel):
-    strategy: str
-    params: dict[str, Any] = Field(default_factory=dict)
+    platform: str
+    keyword: str = ""
+    account: str = ""
+    hot: bool = False
+    urls: str = ""
+    limit: int = 10
+    max_duration: int = 600
+    expect: list[str] = Field(default_factory=list)
 
 
 def _derive_project_id(title: str) -> str:
@@ -367,17 +375,6 @@ def create_app() -> FastAPI:
     async def projects() -> list:
         return await asyncio.to_thread(_cached_summaries)
 
-    @app.get("/api/research")
-    async def research_index() -> list:
-        return await asyncio.to_thread(list_research)
-
-    @app.get("/api/research/{project_id}")
-    async def research_item(project_id: str) -> dict:
-        detail = await asyncio.to_thread(research_detail, project_id)
-        if detail is None:
-            raise HTTPException(status_code=404, detail=f"unknown research: {project_id}")
-        return detail
-
     @app.get("/api/ideas")
     async def ideas_index() -> list:
         return await asyncio.to_thread(list_ideas)
@@ -416,16 +413,21 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail=f"unknown idea: {idea_id}")
         return Response(status_code=204)
 
-    @app.get("/api/topics/strategies")
-    async def topic_strategies() -> list:
-        return list_strategies()
-
     @app.post("/api/douyin/login")
     async def douyin_login() -> dict:
         from backlot.browser import open_login
 
         try:
             return {"message": await asyncio.to_thread(open_login)}
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/bilibili/login")
+    async def bilibili_login() -> dict:
+        from backlot.browser import open_bili_login
+
+        try:
+            return {"message": await asyncio.to_thread(open_bili_login)}
         except RuntimeError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -436,7 +438,17 @@ def create_app() -> FastAPI:
     @app.post("/api/topic-runs", status_code=201)
     async def topic_run_create(body: TopicRunBody) -> dict:
         try:
-            return await asyncio.to_thread(create_run, body.strategy, body.params)
+            return await asyncio.to_thread(
+                create_run,
+                body.platform,
+                body.keyword,
+                body.account,
+                body.hot,
+                body.urls,
+                body.limit,
+                body.max_duration,
+                body.expect,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         except RuntimeError as exc:
@@ -455,6 +467,20 @@ def create_app() -> FastAPI:
         if text is None:
             raise HTTPException(status_code=404, detail="transcript not ready")
         return {"text": text}
+
+    @app.get("/api/topic-runs/{run_id}/srt/{index}")
+    async def topic_run_srt(run_id: str, index: int) -> FileResponse:
+        path = await asyncio.to_thread(get_srt, run_id, index)
+        if path is None:
+            raise HTTPException(status_code=404, detail="srt not ready")
+        return FileResponse(path, media_type="application/x-subrip", filename=path.name)
+
+    @app.get("/api/topic-runs/{run_id}/media/{index}")
+    async def topic_run_media(run_id: str, index: int) -> FileResponse:
+        path = await asyncio.to_thread(get_media, run_id, index)
+        if path is None:
+            raise HTTPException(status_code=404, detail="media not found")
+        return FileResponse(path, filename=path.name)
 
     @app.post("/api/topic-runs/{run_id}/cancel")
     async def topic_run_cancel(run_id: str) -> dict:
@@ -536,12 +562,50 @@ def create_app() -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
+    _IDEA_RUN_RE = re.compile(r"^\d{8}-\d{3}$")
+    _REFERENCE_FILE_MAX = 200 * 1024
+
+    def _stage_source_ideas(project_dir: Path, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Copy an idea's provenance and transcript into the project workspace."""
+        staged: list[dict[str, Any]] = []
+        for raw in entries[:10]:
+            if not isinstance(raw, dict):
+                continue
+            idea_id = str(raw.get("idea_id") or "").strip()[:64]
+            run_id = str(raw.get("run_id") or "").strip()
+            index = raw.get("index")
+            files: dict[str, str] = {}
+            if idea_id and _IDEA_RUN_RE.match(run_id) and isinstance(index, int) and 0 <= index < 100:
+                for kind, name in (("transcript", f"{index:02d}.txt"), ("srt", f"{index:02d}.srt")):
+                    source = RUNS_DIR / run_id / "transcripts" / name
+                    if not source.is_file() or source.stat().st_size > _REFERENCE_FILE_MAX:
+                        continue
+                    (project_dir / "references" / idea_id).mkdir(parents=True, exist_ok=True)
+                    (project_dir / "references" / idea_id / name).write_bytes(source.read_bytes())
+                    files[kind] = f"references/{idea_id}/{name}"
+            staged.append({
+                "idea_id": idea_id,
+                "title": str(raw.get("title") or "").strip()[:300],
+                "url": str(raw.get("url") or "").strip()[:500],
+                "platform": str(raw.get("platform") or "").strip()[:32],
+                "account": str(raw.get("account") or "").strip()[:120],
+                "duration": raw.get("duration") if isinstance(raw.get("duration"), (int, float)) else None,
+                "views": raw.get("views") if isinstance(raw.get("views"), (int, float)) else None,
+                "published": str(raw.get("published") or "").strip()[:32] or None,
+                "run_id": run_id[:16],
+                "index": index if isinstance(index, int) else None,
+                "note": str(raw.get("note") or "").strip()[:2000],
+                "files": files,
+            })
+        return staged
+
+
     @app.post("/api/projects", status_code=201)
     async def create_project(body: NewProjectBody) -> dict:
         title = body.title.strip()
         topic = body.topic.strip()
         if not title or not topic:
-            raise HTTPException(status_code=400, detail="项目名和主题都不能为空")
+            raise HTTPException(status_code=400, detail="项目名和调研要求都不能为空")
 
         mode = (body.mode or "research").strip().lower()
         if mode not in {"research", "start"}:
@@ -591,6 +655,7 @@ def create_app() -> FastAPI:
             "tts_provider": tts_provider,
             "research_objects": [r.strip() for r in body.research_objects if r.strip()],
             "reference_videos": [r.strip() for r in body.reference_videos if r.strip()],
+            "research_background": body.background or None,
             "references": [r.strip() for r in body.references if r.strip()],
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         }
@@ -604,6 +669,7 @@ def create_app() -> FastAPI:
         except CheckpointValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
+        request_doc["source_ideas"] = _stage_source_ideas(project_dir, body.source_ideas)
         (project_dir / "project_request.json").write_text(
             json.dumps(request_doc, ensure_ascii=False, indent=2), encoding="utf-8"
         )
@@ -798,6 +864,10 @@ def create_app() -> FastAPI:
     async def board_page(project_id: str) -> HTMLResponse:
         return _ui_html("board.html", ("board.css", "menu.js", "board.js"))
 
+    @app.get("/p/{project_id}/todo")
+    async def project_todo_page(project_id: str) -> HTMLResponse:
+        return _ui_html("board.html", ("board.css", "menu.js", "board.js"))
+
     @app.get("/p/{project_path:path}")
     async def board_page_path(project_path: str) -> HTMLResponse:
         return _ui_html("board.html", ("board.css", "menu.js", "board.js"))
@@ -809,17 +879,6 @@ def create_app() -> FastAPI:
     @app.get("/settings")
     async def settings_page() -> HTMLResponse:
         return _ui_html("settings.html", ("board.css", "menu.js", "settings.js"))
-
-    @app.get("/research")
-    async def research_page() -> HTMLResponse:
-        return _ui_html("research.html", ("board.css", "menu.js", "research.js"))
-
-    @app.get("/research/{project_path:path}")
-    async def research_detail_page(project_path: str) -> HTMLResponse:
-        return _ui_html(
-            "research-detail.html",
-            ("board.css", "menu.js", "research-detail.js"),
-        )
 
     @app.get("/ideas")
     async def ideas_page() -> HTMLResponse:
@@ -841,10 +900,9 @@ def create_app() -> FastAPI:
         response = await call_next(request)
         path = request.url.path
         if (
-            path in {"/", "/settings", "/research", "/ideas", "/topics"}
+            path in {"/", "/settings", "/ideas", "/topics"}
             or path.startswith("/ui")
             or path.startswith("/p/")
-            or path.startswith("/research/")
         ):
             response.headers["Cache-Control"] = "no-cache"
         return response

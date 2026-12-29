@@ -118,6 +118,18 @@ export function decisionCategoryLabel(value) {
   return DECISION_CATEGORY_LABELS[value] || String(value || "决策").replaceAll("_", " ");
 }
 
+export function platformLabel(host) {
+  const h = String(host || "").toLowerCase().replace(/^www\./, "");
+  if (h.includes("douyin") || h.includes("iesdouyin")) return "抖音";
+  if (h.includes("bilibili") || h === "b23.tv") return "B站";
+  if (h.includes("xiaohongshu") || h === "xhslink.com") return "小红书";
+  if (h.includes("kuaishou")) return "快手";
+  if (h.includes("weibo")) return "微博";
+  if (h.includes("youtube") || h === "youtu.be") return "YouTube";
+  if (h.includes("ixigua")) return "西瓜视频";
+  return h || "—";
+}
+
 
 export function fmtDuration(seconds) {
   const n = Number(seconds);
@@ -166,7 +178,7 @@ export function subscribe(url, onChange) {
   let source = null;
 
   const connect = () => {
-    if (source) return source;
+    if (source || document.hidden) return source;
     source = new EventSource(url);
     source.onmessage = (msg) => {
       try {
@@ -196,8 +208,40 @@ export function subscribe(url, onChange) {
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) connect();
   });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      close();
+    } else {
+      connect();
+      onChange();
+    }
+  });
 
   return connect();
+}
+
+// Polling keeps list pages free of long-lived connections, so a handful of
+// open tabs can no longer exhaust the browser's per-host connection pool.
+export function poll(intervalMs, onTick) {
+  let timer = null;
+  const start = () => {
+    if (timer) return;
+    timer = setInterval(() => { if (!document.hidden) onTick(); }, intervalMs);
+  };
+  const stop = () => {
+    clearInterval(timer);
+    timer = null;
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      stop();
+    } else {
+      start();
+      onTick();
+    }
+  });
+  window.addEventListener("pagehide", stop);
+  start();
 }
 
 // Deterministic pseudo-waveform bars (seeded by a string).

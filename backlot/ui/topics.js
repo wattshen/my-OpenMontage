@@ -1,21 +1,46 @@
-import { el, fmtAgo, getJSON } from "/ui/lib.js";
+import { el, getJSON, platformLabel } from "/ui/lib.js";
 
 const countEl = document.getElementById("runCount");
 const runsEl = document.getElementById("runs");
-const resultsEl = document.getElementById("results");
-const resultMeta = document.getElementById("resultMeta");
-const strategySelect = document.getElementById("strategySelect");
-const fieldsEl = document.getElementById("strategyFields");
+const platformSelect = document.getElementById("platformSelect");
+const collectMode = document.getElementById("collectMode");
+const inputKeyword = document.getElementById("inputKeyword");
+const inputAccount = document.getElementById("inputAccount");
+const inputUrls = document.getElementById("inputUrls");
+const keywordField = document.getElementById("keywordField");
+const accountField = document.getElementById("accountField");
+const hotField = document.getElementById("hotField");
+const urlsField = document.getElementById("urlsField");
+const inputLimit = document.getElementById("inputLimit");
+const inputMaxDuration = document.getElementById("inputMaxDuration");
 const form = document.getElementById("runForm");
 const runBtn = document.getElementById("runBtn");
 const formMsg = document.getElementById("formMsg");
+const biliLogin = document.getElementById("biliLogin");
+const collectBtn = document.getElementById("collectBtn");
+const collectModal = document.getElementById("collectModal");
+const collectClose = document.getElementById("collectClose");
+const collectCancel = document.getElementById("collectCancel");
+const runKeyword = document.getElementById("runKeyword");
+const runAccountFilter = document.getElementById("runAccountFilter");
+const runSourceFilter = document.getElementById("runSourceFilter");
+const runModeFilter = document.getElementById("runModeFilter");
+const runStatusFilter = document.getElementById("runStatusFilter");
+const runSearchBtn = document.getElementById("runSearchBtn");
+const runClear = document.getElementById("runClear");
+const logDrawer = document.getElementById("logDrawer");
+const logDrawerBackdrop = document.getElementById("logDrawerBackdrop");
+const logDrawerTitle = document.getElementById("logDrawerTitle");
+const logDrawerBody = document.getElementById("logDrawerBody");
 const THEME_KEY = "backlot.theme";
 
-let strategies = [];
 let runs = [];
-let selectedRunId = null;
 let pollTimer = null;
-const transcriptCache = new Map();
+const runFilters = { keyword: "", account: "", source: "", mode: "", status: "" };
+const accountNames = new Map();
+const MODE_LABELS = { keyword: "关键词", account: "账号", hot: "热榜", urls: "链接" };
+const PLATFORM_LABELS = { bilibili: "B站", douyin: "抖音" };
+const EXPECT_LABELS = { transcript: "文字稿", srt: "SRT", audio: "音频" };
 
 let currentTheme = localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark";
 
@@ -58,6 +83,67 @@ function renderThemeToggle() {
 applyTheme(currentTheme);
 document.querySelector(".slate .spacer").before(renderThemeToggle());
 
+function openCollect() {
+  formMsg.textContent = "";
+  collectModal.classList.add("open");
+  const target = { keyword: inputKeyword, account: inputAccount, urls: inputUrls }[collectMode.value];
+  (target || collectMode).focus();
+}
+
+function closeCollect() {
+  collectModal.classList.remove("open");
+}
+
+function openLogDrawer(run) {
+  const status = RUN_STATUS[run.status] || { label: run.status, cls: "idle" };
+  const log = run.log || [];
+  logDrawerTitle.textContent = `执行日志 · ${runLabel(run)} · ${status.label}`;
+  logDrawerBody.innerHTML = "";
+  logDrawerBody.append(
+    log.length
+      ? el("pre", { class: "idea-drawer-text" }, log.join("\n"))
+      : el("p", { class: "hint" }, "还没有日志。"),
+  );
+  logDrawerBackdrop.hidden = false;
+  logDrawer.classList.add("open");
+  logDrawer.setAttribute("aria-hidden", "false");
+}
+
+function closeLogDrawer() {
+  logDrawer.classList.remove("open");
+  logDrawer.setAttribute("aria-hidden", "true");
+  logDrawerBackdrop.hidden = true;
+  logDrawerBody.innerHTML = "";
+}
+
+collectBtn.addEventListener("click", openCollect);
+collectClose.addEventListener("click", closeCollect);
+collectCancel.addEventListener("click", closeCollect);
+collectModal.addEventListener("click", (event) => {
+  if (event.target === collectModal) closeCollect();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  closeCollect();
+  closeLogDrawer();
+});
+document.getElementById("logDrawerClose").addEventListener("click", closeLogDrawer);
+logDrawerBackdrop.addEventListener("click", closeLogDrawer);
+
+biliLogin.addEventListener("click", async () => {
+  biliLogin.disabled = true;
+  formMsg.textContent = "正在打开 B 站…";
+  try {
+    const res = await fetch("/api/bilibili/login", { method: "POST" });
+    const data = await res.json();
+    formMsg.textContent = res.ok ? data.message : (data.detail || "打开失败");
+  } catch (err) {
+    formMsg.textContent = `打开失败：${err.message}`;
+  } finally {
+    biliLogin.disabled = false;
+  }
+});
+
 function pill(meta) {
   return el("span", { class: `rs-status ${meta.cls}` }, meta.label);
 }
@@ -75,216 +161,229 @@ function fmtCount(value) {
   return String(value);
 }
 
+function fmtStamp(value) {
+  const epoch = parseTime(value);
+  if (!epoch) return "";
+  const date = new Date(epoch);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 function parseTime(value) {
   if (!value) return NaN;
   return Date.parse(String(value).replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
 }
 
-function renderFields() {
-  fieldsEl.innerHTML = "";
-  const spec = strategies.find((entry) => entry.id === strategySelect.value);
-  if (!spec) return;
-  for (const field of spec.fields) {
-    const control =
-      field.type === "textarea"
-        ? el("textarea", { name: field.name, rows: "3", placeholder: field.placeholder || "" })
-        : el("input", {
-            type: field.type === "number" ? "number" : "text",
-            name: field.name,
-            placeholder: field.placeholder || "",
-            value: field.default != null ? String(field.default) : "",
-          });
-    if (field.required) control.setAttribute("required", "required");
-    fieldsEl.append(el("label", { class: `nf-field tp-field tp-field-${field.type}` },
-      el("span", { class: "nf-label" }, `${field.label}${field.required ? " *" : ""}`),
-      control,
-    ));
+function shortUrl(value, keepTail = true) {
+  try {
+    const url = new URL(String(value));
+    const segs = url.pathname.split("/").filter(Boolean);
+    let text = url.hostname.replace(/^www\./, "");
+    if (segs.length === 1) text += `/${segs[0]}`;
+    else if (segs.length > 1) {
+      text += `/${segs[0]}`;
+      if (keepTail) text += `/${segs[segs.length - 1].slice(0, 10)}…`;
+    }
+    return text.length > 34 ? `${text.slice(0, 34)}…` : text;
+  } catch {
+    return String(value).slice(0, 34);
   }
 }
 
-function initStrategies() {
-  strategySelect.innerHTML = "";
-  for (const spec of strategies) {
-    strategySelect.append(el("option", { value: spec.id }, spec.label));
+function fmtLimit(seconds) {
+  const total = Number(seconds);
+  if (!total) return "";
+  return total % 60 === 0 ? `≤${total / 60} 分` : `≤${total} 秒`;
+}
+
+// 任务详情：带字段名的全部输入
+function runDetail(run) {
+  const params = run.params || {};
+  const bits = [];
+  if (params.keyword) bits.push(`关键词 ${params.keyword}`);
+  if (params.account) bits.push(`账号 ${shortUrl(params.account)}`);
+  if (params.hot) bits.push("热榜");
+  if (params.urls) {
+    const count = String(params.urls).split(/\s+/).filter(Boolean).length;
+    bits.push(`${count} 条链接`);
   }
-  renderFields();
+  if (Array.isArray(params.expect) && params.expect.length) {
+    bits.push(`期待 ${params.expect.map((key) => EXPECT_LABELS[key] || key).join("/")}`);
+  }
+  if (params.limit) bits.push(`取前 ${params.limit} 条`);
+  if (params.max_duration) bits.push(`时长上限 ${fmtLimit(params.max_duration)}`);
+  return bits;
+}
+
+function runMode(run) {
+  if (run.mode) return run.mode;
+  const strategy = String(run.strategy || "");
+  if (strategy === "urls") return "urls";
+  if (strategy.includes("keyword")) return "keyword";
+  if (strategy === "bilibili_account" || strategy === "douyin_user") return "account";
+  if (strategy === "bilibili_popular" || strategy === "douyin_hot") return "hot";
+  return "";
+}
+
+function runLabel(run) {
+  const platform = runPlatform(run);
+  const mode = MODE_LABELS[runMode(run)] || "";
+  return [platform, mode].filter((part) => part && part !== "—").join(" · ") || run.label || run.id;
+}
+
+function cleanAccount(value) {
+  return String(value || "")
+    .replace(/\s*-\s*(抖音|哔哩哔哩)\s*$/, "")
+    .replace(/的抖音$/, "")
+    .trim();
+}
+
+function runPlatform(run) {
+  if (run.platform) return PLATFORM_LABELS[run.platform] || run.platform;
+  const strategy = String(run.strategy || "");
+  if (strategy.startsWith("bilibili")) return "B站";
+  if (strategy.startsWith("douyin")) return "抖音";
+  if (strategy !== "urls") return "—";
+  const names = [];
+  for (const url of String(run.params?.urls || "").split(/\s+/).filter(Boolean)) {
+    let host = "";
+    try {
+      host = new URL(url).hostname;
+    } catch {
+      continue;
+    }
+    const name = platformLabel(host);
+    if (!names.includes(name)) names.push(name);
+  }
+  return names.length ? names.join(" / ") : "—";
+}
+
+function runAccount(run) {
+  if (runMode(run) !== "account") return "—";
+  if (!accountNames.has(run.id)) return "…";
+  const name = cleanAccount(accountNames.get(run.id));
+  if (name) return name;
+  const account = run.params?.account || run.params?.mid || "";
+  if (!account) return "—";
+  return /^\d+$/.test(account) ? `UID ${account}` : shortUrl(account);
+}
+
+async function ensureAccountNames() {
+  const targets = runs.filter((run) =>
+    runMode(run) === "account" && !accountNames.has(run.id));
+  if (!targets.length) return;
+  await Promise.all(targets.map(async (run) => {
+    try {
+      const detail = await getJSON(`/api/topic-runs/${encodeURIComponent(run.id)}`);
+      const author = cleanAccount((detail.items || []).find((item) => item && item.author)?.author);
+      if (author || run.status === "done" || run.status === "failed") accountNames.set(run.id, author.trim());
+    } catch {
+      if (run.status === "done" || run.status === "failed") accountNames.set(run.id, "");
+    }
+  }));
+  renderRuns();
+}
+
+function matchRun(run) {
+  if (runFilters.mode && runMode(run) !== runFilters.mode) return false;
+  if (runFilters.status && run.status !== runFilters.status) return false;
+  if (runFilters.source && !runPlatform(run).split(" / ").includes(runFilters.source)) return false;
+  if (runFilters.account) {
+    const account = cleanAccount(accountNames.get(run.id) || "")
+      || String(run.params?.account || run.params?.mid || "");
+    if (!account.toLowerCase().includes(runFilters.account.toLowerCase())) return false;
+  }
+  const params = run.params || {};
+  const words = runFilters.keyword.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const keyword = String(params.keyword || "").toLowerCase();
+  return words.every((word) => keyword.includes(word));
+}
+
+function openRunInLibrary(run) {
+  const query = new URLSearchParams();
+  const platform = run.platform || (run.strategy.startsWith("douyin")
+    ? "douyin"
+    : run.strategy.startsWith("bilibili") ? "bilibili" : "");
+  if (platform === "douyin") query.set("platform", "douyin");
+  else if (platform === "bilibili") query.set("platform", "bili");
+  query.set("from", run.id);
+  location.href = `/ideas?${query.toString()}`;
 }
 
 function renderRuns() {
   runsEl.innerHTML = "";
   if (!runs.length) {
-    runsEl.append(el("span", { class: "tp-runs-empty" }, "暂无执行记录"));
+    runsEl.append(el("p", { class: "hint" }, "暂无采集任务，点右上角「采集」开始。"));
     return;
   }
-  for (const run of runs) {
+
+  const rows = runs.filter(matchRun);
+  const active = Boolean(runFilters.keyword || runFilters.account || runFilters.source || runFilters.mode || runFilters.status);
+  countEl.textContent = active ? `${rows.length} / ${runs.length} 次执行` : `${runs.length} 次执行`;
+  if (!rows.length) {
+    runsEl.append(el("p", { class: "hint" }, "没有符合条件的采集任务。"));
+    return;
+  }
+
+  const head = el("tr", {},
+    el("th", {}, "状态"),
+    el("th", {}, "方式"),
+    el("th", {}, "任务ID"),
+    el("th", {}, "关键词"),
+    el("th", {}, "来源"),
+    el("th", {}, "账号"),
+    el("th", {}, "条数"),
+    el("th", {}, "时长上限"),
+    el("th", {}, "进度"),
+    el("th", {}, "发起时间"),
+    el("th", {}, "日志"),
+  );
+  const body = el("tbody");
+
+  for (const run of rows) {
     const status = RUN_STATUS[run.status] || { label: run.status, cls: "idle" };
-    const chip = el("button", {
-      class: `tp-run-chip${run.id === selectedRunId ? " is-active" : ""}`,
-      type: "button",
-      onclick: () => selectRun(run.id),
+    const params = run.params || {};
+    const progress = run.total ? `${run.done}/${run.total}` : "—";
+    const requested = params.limit != null && params.limit !== "" ? String(params.limit) : "";
+    const actual = run.total != null ? String(run.total) : "—";
+
+    body.append(el("tr", {
+      title: `点击到参考库查看该任务的采集结果 · ${runDetail(run).join(" · ")}`,
+      onclick: () => openRunInLibrary(run),
     },
-      el("span", { class: `tp-dot ${status.cls}` }),
-      el("span", { class: "tp-run-label" }, run.label),
-      el("span", { class: "tp-run-time" }, fmtAgo(parseTime(run.created_at) / 1000)),
-    );
-    runsEl.append(chip);
-  }
-}
-
-function transcriptRow(item, colspan) {
-  const row = el("tr", { class: "tp-transcript-row" },
-    el("td", { colspan: String(colspan) },
-      el("pre", { class: "tp-transcript" }, "加载中…"),
-    ),
-  );
-  const pre = row.querySelector("pre");
-  const index = item.index;
-  const key = `${selectedRunId}:${index}`;
-  if (transcriptCache.has(key)) {
-    pre.textContent = transcriptCache.get(key);
-  } else {
-    getJSON(`/api/topic-runs/${encodeURIComponent(selectedRunId)}/transcripts/${index}`)
-      .then((data) => {
-        transcriptCache.set(key, data.text);
-        pre.textContent = data.text || "（空）";
-      })
-      .catch((err) => {
-        pre.textContent = `读取失败：${err.message}`;
-      });
-  }
-  return row;
-}
-
-function renderRun(run) {
-  const status = RUN_STATUS[run.status] || { label: run.status, cls: "idle" };
-  resultMeta.textContent = `${run.label} · ${status.label}${run.total ? ` · ${run.done}/${run.total}` : ""}`;
-  resultsEl.innerHTML = "";
-
-  const head = el("div", { class: "tp-result-head" },
-    el("div", { class: "tp-result-title" },
-      el("span", { class: "tp-result-id" }, run.id),
-      statusCard(status),
-      run.error ? el("span", { class: "tp-error" }, run.error) : null,
-      run.current ? el("span", { class: "tp-current" }, run.current) : null,
-    ),
-    run.status === "running" || run.status === "queued"
-      ? el("button", { class: "nf-cancel", type: "button", onclick: () => cancelRun(run.id) }, "取消")
-      : null,
-  );
-  resultsEl.append(head);
-
-  if (run.log && run.log.length) {
-    resultsEl.append(el("details", { class: "tp-log" },
-      el("summary", {}, `执行日志（${run.log.length}）`),
-      el("pre", {}, run.log.join("\n")),
+      el("td", {}, pill(status)),
+      el("td", {}, el("div", { class: "tp-run-name" }, MODE_LABELS[runMode(run)] || run.label || "—")),
+      el("td", { class: "tp-run-id", title: run.id }, run.id),
+      el("td", {}, params.keyword || "—"),
+      el("td", {}, runPlatform(run)),
+      el("td", { class: "tp-account" }, runAccount(run)),
+      el("td", {
+        class: "tp-num",
+        title: requested ? `请求 ${requested} 条，实收 ${actual} 条` : "",
+      }, requested ? `${requested} / ${actual}` : "—"),
+      el("td", { class: "tp-num" }, fmtLimit(params.max_duration) || "—"),
+      el("td", { class: "tp-num" }, progress),
+      el("td", { class: "tp-run-time" }, fmtStamp(run.created_at) || "—"),
+      el("td", { class: "tp-row-actions", onclick: (event) => event.stopPropagation() },
+        el("button", {
+          class: "tp-mini", type: "button",
+          onclick: () => openLogDrawer(run),
+        }, `日志 ${(run.log || []).length}`),
+        el("button", {
+          class: "tp-mini", type: "button",
+          onclick: () => openRunInLibrary(run),
+        }, "结果"),
+      ),
     ));
   }
 
-  const items = run.items || [];
-  if (!items.length) {
-    resultsEl.append(el("p", { class: "hint" }, run.status === "queued" ? "排队中…" : "还没有结果。"));
-    return;
-  }
-
-  const body = el("tbody");
-  for (const item of items) {
-    const itemStatus = item.kind === "hot"
-      ? { label: "词条", cls: "idle" }
-      : ITEM_STATUS[item.status] || { label: item.status || "未知", cls: "idle" };
-    const row = el("tr", {},
-      el("td", { class: "tp-index" }, String(item.index + 1)),
-      el("td", {},
-        el("a", { class: "tp-title", href: item.url, target: "_blank", rel: "noreferrer" }, item.title || item.url),
-        item.error ? el("div", { class: "tp-error" }, item.error) : null,
-      ),
-      el("td", { class: "tp-author" }, item.author || "—"),
-      el("td", { class: "tp-num" }, fmtDuration(item.duration)),
-      el("td", { class: "tp-num" }, fmtCount(item.views)),
-      el("td", {}, pill(itemStatus)),
-      el("td", {}, el("div", { class: "tp-actions" },
-        item.status === "done" && item.kind !== "hot"
-          ? el("button", {
-              class: "idea-act", type: "button",
-              onclick: (event) => toggleTranscript(event.currentTarget, item, body),
-            }, "文字稿")
-          : null,
-        item.status === "done" || item.status === "no_speech"
-          ? el("button", {
-              class: "idea-act", type: "button",
-              onclick: () => addToIdeas(item),
-            }, "加入选题池")
-          : null,
-      )),
-    );
-    body.append(row);
-  }
-
-  resultsEl.append(el("div", { class: "ideas-wrap tp-table-wrap" },
-    el("table", { class: "ideas-table tp-table" },
-      el("thead", {}, el("tr", {},
-        el("th", {}, "#"),
-        el("th", {}, "标题"),
-        el("th", {}, "作者"),
-        el("th", {}, "时长"),
-        el("th", {}, "播放"),
-        el("th", {}, "状态"),
-        el("th", {}, "操作"),
-      )),
+  runsEl.append(el("div", { class: "ideas-wrap tp-runs-wrap" },
+    el("table", { class: "ideas-table tp-runs-table" },
+      el("thead", {}, head),
       body,
     ),
   ));
-}
-
-function statusCard(status) {
-  return el("span", { class: `rs-status ${status.cls}` }, status.label);
-}
-
-function toggleTranscript(button, item, body) {
-  const row = button.closest("tr");
-  const next = row.nextElementSibling;
-  if (next && next.classList.contains("tp-transcript-row")) {
-    next.remove();
-    button.textContent = "文字稿";
-    return;
-  }
-  body.insertBefore(transcriptRow(item, 7), row.nextSibling);
-  button.textContent = "收起";
-}
-
-async function addToIdeas(item) {
-  try {
-    let note = "";
-    const key = `${selectedRunId}:${item.index}`;
-    if (transcriptCache.has(key)) {
-      note = transcriptCache.get(key).replace(/\s+/g, " ").slice(0, 120);
-    }
-    const res = await fetch("/api/ideas", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: item.title, note, source: item.url }),
-    });
-    if (!res.ok) throw new Error(`${res.status}`);
-    formMsg.textContent = "已加入选题池";
-    setTimeout(() => (formMsg.textContent = ""), 2500);
-  } catch (err) {
-    formMsg.textContent = `加入失败：${err.message}`;
-  }
-}
-
-async function cancelRun(runId) {
-  await fetch(`/api/topic-runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" });
-  refreshRuns();
-}
-
-async function selectRun(runId) {
-  selectedRunId = runId;
-  renderRuns();
-  try {
-    renderRun(await getJSON(`/api/topic-runs/${encodeURIComponent(runId)}`));
-  } catch (err) {
-    resultsEl.innerHTML = "";
-    resultsEl.append(el("p", { class: "hint" }, `加载失败：${err.message}`));
-  }
 }
 
 function hasActiveRun() {
@@ -296,49 +395,73 @@ function schedulePoll() {
   if (!hasActiveRun()) return;
   pollTimer = setTimeout(async () => {
     await refreshRuns();
-    if (selectedRunId) {
-      try {
-        renderRun(await getJSON(`/api/topic-runs/${encodeURIComponent(selectedRunId)}`));
-      } catch { /* keep last render */ }
-    }
     schedulePoll();
   }, 2500);
 }
 
 async function refreshRuns() {
   try {
-    runs = await getJSON("/api/topic-runs");
+    const list = await getJSON("/api/topic-runs");
+    runs = [...new Map((list || []).filter((run) => run && run.id).map((run) => [run.id, run])).values()];
   } catch (err) {
-    resultsEl.innerHTML = "";
-    resultsEl.append(el("p", { class: "hint" }, `加载失败：${err.message}`));
+    runsEl.innerHTML = "";
+    runsEl.append(el("p", { class: "hint" }, `加载失败：${err.message}`));
     return;
   }
-  countEl.textContent = `${runs.length} 次执行`;
-  if (!selectedRunId && runs.length) selectedRunId = runs[0].id;
+  runs.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
   renderRuns();
+  ensureAccountNames();
   schedulePoll();
 }
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   formMsg.textContent = "";
-  runBtn.disabled = true;
-  const params = {};
-  for (const control of fieldsEl.querySelectorAll("input, textarea")) {
-    params[control.name] = control.type === "number" ? Number(control.value) : control.value;
+  const mode = collectMode.value;
+  const keyword = mode === "keyword" ? inputKeyword.value.trim() : "";
+  const account = mode === "account" ? inputAccount.value.trim() : "";
+  const hot = mode === "hot";
+  const urls = mode === "urls" ? inputUrls.value.trim() : "";
+  if (mode === "keyword" && !keyword) {
+    formMsg.textContent = "请填写关键词";
+    return;
   }
+  if (mode === "account" && !account) {
+    formMsg.textContent = "请填写账号";
+    return;
+  }
+  if (mode === "urls" && !urls) {
+    formMsg.textContent = "请填写视频链接";
+    return;
+  }
+  const expect = [...document.querySelectorAll("#expectOptions input:checked")].map((input) => input.value);
+  if (!expect.length) {
+    formMsg.textContent = "至少选择一项期待的采集内容";
+    return;
+  }
+  runBtn.disabled = true;
   try {
     const res = await fetch("/api/topic-runs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ strategy: strategySelect.value, params }),
+      body: JSON.stringify({
+        platform: platformSelect.value,
+        keyword,
+        account,
+        hot,
+        urls,
+        limit: Number(inputLimit.value) || 10,
+        max_duration: Number(inputMaxDuration.value) || 0,
+        expect,
+      }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || `${res.status} 启动失败`);
-    selectedRunId = data.id;
-    formMsg.textContent = "已开始，转写需要几分钟";
+    closeCollect();
+    form.reset();
+    syncCollectMode();
+    updateAccountPlaceholder();
     await refreshRuns();
-    await selectRun(data.id);
   } catch (err) {
     formMsg.textContent = err.message;
   } finally {
@@ -346,7 +469,60 @@ form.addEventListener("submit", async (event) => {
   }
 });
 
-strategySelect.addEventListener("change", renderFields);
+function updateAccountPlaceholder() {
+  inputAccount.placeholder = platformSelect.value === "douyin"
+    ? "抖音主页链接"
+    : "UP主主页或 UID";
+}
+
+function syncCollectMode() {
+  const mode = collectMode.value;
+  keywordField.hidden = mode !== "keyword";
+  accountField.hidden = mode !== "account";
+  hotField.hidden = mode !== "hot";
+  urlsField.hidden = mode !== "urls";
+  if (mode !== "keyword") inputKeyword.value = "";
+  if (mode !== "account") inputAccount.value = "";
+  if (mode !== "urls") inputUrls.value = "";
+  formMsg.textContent = "";
+}
+
+collectMode.addEventListener("change", syncCollectMode);
+syncCollectMode();
+
+platformSelect.addEventListener("change", updateAccountPlaceholder);
+updateAccountPlaceholder();
+
+function applyRunFilters() {
+  runFilters.keyword = runKeyword.value.trim();
+  runFilters.account = runAccountFilter.value.trim();
+  runFilters.source = runSourceFilter.value;
+  runFilters.mode = runModeFilter.value;
+  runFilters.status = runStatusFilter.value;
+  renderRuns();
+}
+
+runKeyword.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") applyRunFilters();
+});
+runAccountFilter.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") applyRunFilters();
+});
+runSearchBtn.addEventListener("click", applyRunFilters);
+runClear.addEventListener("click", () => {
+  runFilters.keyword = "";
+  runFilters.account = "";
+  runFilters.source = "";
+  runFilters.mode = "";
+  runFilters.status = "";
+  runKeyword.value = "";
+  runAccountFilter.value = "";
+  runSourceFilter.value = "";
+  runModeFilter.value = "";
+  runStatusFilter.value = "";
+  renderRuns();
+  runKeyword.focus();
+});
 
 document.getElementById("douyinLogin").addEventListener("click", async () => {
   formMsg.textContent = "正在打开抖音窗口…";
@@ -360,24 +536,7 @@ document.getElementById("douyinLogin").addEventListener("click", async () => {
 });
 
 async function boot() {
-  try {
-    strategies = await getJSON("/api/topics/strategies");
-    initStrategies();
-    const keyword = new URLSearchParams(location.search).get("keyword");
-    if (keyword) {
-      strategySelect.value = "bilibili_keyword";
-      renderFields();
-      const input = fieldsEl.querySelector('[name="keyword"]');
-      if (input) {
-        input.value = keyword;
-        input.focus();
-      }
-    }
-  } catch (err) {
-    formMsg.textContent = `策略加载失败：${err.message}`;
-  }
   await refreshRuns();
-  if (selectedRunId) await selectRun(selectedRunId);
 }
 
 boot();

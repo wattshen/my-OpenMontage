@@ -240,6 +240,12 @@ and is ignored whenever a scenario resolves. The selector reads both fields
 automatically when `project_dir`, `project_id`, or an `output_path` under
 `projects/<id>/` is supplied — never override them without asking.
 
+`source_ideas` lists the reference-library entries this project was started
+from. Treat each entry as a benchmark reference (title, URL, platform,
+account, stats, and the note explaining why it was picked) and read
+`references/<idea_id>/` for the copied transcript/SRT instead of re-collecting
+the source video.
+
 Scenario voice settings live in `config/voice.yaml` (gitignored) and are
 edited at `/settings` in Backlot. There are eight fixed, numbered scenarios:
 `01` Chinese production, `02` English / multilingual, `03` free draft, `04`

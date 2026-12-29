@@ -628,6 +628,17 @@ def load_board_state(project_dir: Path) -> dict[str, Any]:
 
     stages = _build_stage_rail(pipeline_meta, checkpoints, history)
 
+    background = request.get("research_background")
+    if isinstance(background, dict) and background.get("run_id"):
+        from backlot.topics import get_transcript
+
+        try:
+            text = get_transcript(str(background["run_id"]), int(background.get("index") or 0))
+        except (TypeError, ValueError):
+            text = None
+        if text:
+            background["text"] = text.strip()
+
     # Cost: latest checkpoint snapshot wins; fall back to manifest total.
     cost = None
     for cp in sorted(checkpoints.values(), key=lambda c: c.get("_mtime", 0), reverse=True):
@@ -845,6 +856,17 @@ def research_detail(
     if brief and status not in ("in_progress", "awaiting_human"):
         status = "completed"
 
+    background = dict(request.get("research_background") or {})
+    if background.get("run_id"):
+        from backlot.topics import get_transcript
+
+        try:
+            text = get_transcript(str(background["run_id"]), int(background.get("index") or 0))
+        except (TypeError, ValueError):
+            text = None
+        if text:
+            background["text"] = text.strip()
+
     return {
         "project_id": state["project_id"],
         "title": state["title"],
@@ -862,6 +884,7 @@ def research_detail(
             "reference_videos": _as_list(request.get("reference_videos")),
             "research_angle": request.get("research_angle") or "",
             "requirements": request.get("requirements") or "",
+            "background": background,
             "created_at": request.get("created_at") or state.get("created_at"),
         },
         "brief": brief or None,

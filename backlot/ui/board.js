@@ -1,11 +1,13 @@
 // Backlot project board — renders BoardState and stays live via SSE.
 
 import {
-  STAGE_ICONS, decisionCategoryLabel, el, fmtAgo, fmtClock, fmtDuration, fmtMoney, pipelineLabel, playbookLabel, runtimeLabel,
+  STAGE_ICONS, decisionCategoryLabel, el, fmtClock, fmtDuration, fmtMoney, pipelineLabel, playbookLabel, runtimeLabel,
   getJSON, mediaURL, stageLabel, statusLabel, subscribe, thumbURL, waveBars,
 } from "/ui/lib.js";
+import { todoItems } from "/ui/todo-data.js";
 
-const rawProjectPath = location.pathname.split("/p/")[1] || "";
+const isTodoView = /\/todo\/?$/.test(location.pathname);
+const rawProjectPath = (location.pathname.split("/p/")[1] || "").replace(/\/todo\/?$/, "");
 const projectId = decodeURIComponent(rawProjectPath);
 const encodedProjectId = encodeURIComponent(projectId);
 const app = document.getElementById("app");
@@ -21,9 +23,10 @@ let currentTheme = localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark
 let state = null;
 let projectChoices = [];
 let selectedStage = null;   // stage selected for the 阶段成果 tab
-let boardTab = "todo";      // board tab under the stage rail
+let boardTab = "todo";      // board tab under the render picker
 let artifactFormat = "card"; // "card" | "json" — 阶段成果 view mode
-let briefTab = "sources";    // research_brief tab: sources | points | angles
+let briefTab = "sources";    // research_brief detail tab: sources | points | angles
+let briefView = "map";       // research_brief view: map | detail
 let openConcepts = null;     // Set of expanded proposal option ids
 let activeRender = 0;
 let replay = null;          // {t0, t1, t, playing} — replay mode when non-null
@@ -265,7 +268,14 @@ function renderProjectPicker(s) {
 
 function renderRenderPicker(s) {
   const renders = s.media.renders;
-  if (!renders.length) return null;
+  if (!renders.length) {
+    return el("div", { class: "render-picker" },
+      el("span", { class: "rp-label" }, "成片版本"),
+      el("select", { disabled: "disabled", "aria-label": "暂无成片版本" },
+        el("option", {}, "暂无成片")),
+      el("span", { class: "rp-count" }, "0 个版本"),
+    );
+  }
   if (activeRender >= renders.length) activeRender = 0;
   const select = el("select", {
     "aria-label": "选择成片版本",
@@ -286,31 +296,6 @@ function renderRenderPicker(s) {
 }
 
 function renderSlate(s) {
-  const board = s.storyboard;
-  const chips = [
-    el("span", { class: "chip" }, `${pipelineLabel(s.pipeline.pipeline_type)}`),
-    board && board.total_duration_seconds
-      ? el("span", { class: "chip" }, `${board.scenes.length} 个场景 · ${fmtDuration(board.total_duration_seconds)}`)
-      : null,
-    s.style_playbook ? el("span", { class: "chip" }, playbookLabel(s.style_playbook)) : null,
-  ];
-
-  const awaiting = s.stages.find((x) => x.status === "awaiting_human");
-  const inProgress = s.stages.find((x) => x.status === "in_progress");
-  const stalled = s.stages.find((x) => x.stalled);
-  let liveEl;
-  if (awaiting) {
-    liveEl = el("span", { class: "live" }, el("span", { class: "dot" }), "◈ 等待你的审批");
-  } else if (stalled) {
-    liveEl = el("span", { class: "live", style: "color:var(--red)" },
-      el("span", { class: "dot", style: "background:var(--red);animation:none" }), "⚠ 可能停滞");
-  } else if (s.live || inProgress) {
-    liveEl = el("span", { class: "live" }, el("span", { class: "dot" }), "运行中");
-  } else {
-    liveEl = el("span", { class: "live idle" }, el("span", { class: "dot" }),
-      `空闲${s.last_activity ? " · " + fmtAgo(s.last_activity) : ""}`);
-  }
-
   const cost = el("div", { class: "cost" });
   if (s.cost) {
     const spent = s.cost.total_spent_usd ?? 0;
@@ -329,15 +314,25 @@ function renderSlate(s) {
   return el("header", { class: "slate board-slate" },
     el("div", { class: "slate-main-row" },
       renderProjectPicker(s),
-      ...chips,
-      s.started === false
-        ? el("button", { class: "btn-new", type: "button", onclick: openStartProject }, "启动项目")
-        : null,
+      renderRenderPicker(s),
       el("div", { class: "spacer" }),
       renderThemeToggle(),
-      liveEl,
       cost,
     ),
+  );
+}
+
+function renderBoardChips(s) {
+  const board = s.storyboard;
+  const request = s.request || {};
+  return el("div", { class: "board-chips" },
+    el("span", { class: "chip" }, `${pipelineLabel(s.pipeline.pipeline_type)}`),
+    board && board.total_duration_seconds
+      ? el("span", { class: "chip" }, `${board.scenes.length} 个场景 · ${fmtDuration(board.total_duration_seconds)}`)
+      : request.target_duration_seconds
+        ? el("span", { class: "chip" }, `目标 ${fmtDuration(request.target_duration_seconds)}`)
+        : null,
+    s.style_playbook ? el("span", { class: "chip" }, playbookLabel(s.style_playbook)) : null,
   );
 }
 
@@ -732,7 +727,318 @@ function renderAngleList(angles, showTitle = true) {
     )));
 }
 
-function artifactReviewContent(name, artifact) {
+function renderBriefSimpleList(title, items) {
+  return el("div", { class: "brief-block" },
+    el("div", { class: "brief-block-title" }, title),
+    ...items.map((text) => el("div", { class: "brief-source" }, el("span", {}, text))));
+}
+
+function renderBriefLandscape(brief) {
+  const landscape = brief.landscape || {};
+  const existing = landscape.existing_content || [];
+  const saturated = landscape.saturated_angles || [];
+  const gaps = landscape.underserved_gaps || [];
+  if (!existing.length && !saturated.length && !gaps.length) return null;
+  return el("div", { class: "brief-block" },
+    el("div", { class: "brief-block-title" }, "内容格局"),
+    ...existing.map((item) => el("div", { class: "brief-angle" },
+      el("div", { class: "brief-angle-title" }, item.title || "—"),
+      el("p", {}, [item.source, item.angle].filter(Boolean).join(" · ")),
+      item.what_it_covers ? el("p", { class: "brief-why" }, `覆盖：${item.what_it_covers}`) : null,
+      item.what_it_misses ? el("p", { class: "brief-why" }, `未覆盖：${item.what_it_misses}`) : null,
+      item.url ? el("a", { href: item.url, target: "_blank", rel: "noreferrer" }, "查看内容") : null,
+    )),
+    saturated.length ? renderBriefSimpleList("已饱和角度", saturated) : null,
+    gaps.length ? renderBriefSimpleList("未覆盖缺口", gaps) : null,
+  );
+}
+
+function renderBriefTrend(brief) {
+  const trending = brief.trending || {};
+  const audience = brief.audience_insights || {};
+  const parts = [];
+
+  const developments = trending.recent_developments || [];
+  if (developments.length) {
+    parts.push(el("div", { class: "brief-block" },
+      el("div", { class: "brief-block-title" }, `最近动态 · ${developments.length}`),
+      ...developments.map((item) => el("div", { class: "brief-angle" },
+        el("div", { class: "brief-angle-title" }, item.headline || "—"),
+        el("p", {}, [item.date, item.relevance].filter(Boolean).join(" · ")),
+        item.url ? el("a", { href: item.url, target: "_blank", rel: "noreferrer" }, "查看来源") : null,
+      ))));
+  }
+
+  const discussions = trending.active_discussions || [];
+  if (discussions.length) {
+    parts.push(el("div", { class: "brief-block" },
+      el("div", { class: "brief-block-title" }, `社区讨论 · ${discussions.length}`),
+      ...discussions.map((item) => el("div", { class: "brief-angle" },
+        el("div", { class: "brief-angle-title" }, item.topic_or_url || "—"),
+        el("p", {}, [item.platform, item.sentiment].filter(Boolean).join(" · ")),
+        ...(item.key_quotes || []).map((quote) => el("p", { class: "brief-why" }, `“${quote}”`)),
+      ))));
+  }
+
+  if (trending.timeliness_window) {
+    parts.push(el("p", { class: "brief-date" }, `时效：${trending.timeliness_window}`));
+  }
+
+  const questions = audience.common_questions || [];
+  const pains = audience.pain_points || [];
+  const misconceptions = audience.misconceptions || [];
+  if (questions.length || pains.length || misconceptions.length || audience.knowledge_level) {
+    parts.push(el("div", { class: "brief-block" },
+      el("div", { class: "brief-block-title" }, "受众洞察"),
+      audience.knowledge_level ? el("p", { class: "brief-why" }, `认知水平：${audience.knowledge_level}`) : null,
+      questions.length ? renderBriefSimpleList("常见问题", questions) : null,
+      pains.length ? renderBriefSimpleList("痛点", pains) : null,
+      ...misconceptions.map((item) => el("div", { class: "brief-angle" },
+        el("div", { class: "brief-angle-title" }, `误解：${item.myth || "—"}`),
+        el("p", {}, `实际：${item.reality || "—"}`),
+        item.source ? el("p", { class: "brief-why" }, `来源：${item.source}`) : null,
+      )),
+    ));
+  }
+
+  return parts.length ? el("div", {}, ...parts) : el("div", { class: "tab-empty" }, "没有趋势或受众数据。");
+}
+
+function renderBriefVoices(brief) {
+  const experts = brief.expert_voices || [];
+  const visuals = brief.visual_references || [];
+  const parts = [];
+
+  if (experts.length) {
+    parts.push(el("div", { class: "brief-block" },
+      el("div", { class: "brief-block-title" }, `专家观点 · ${experts.length}`),
+      ...experts.map((item) => el("div", { class: "brief-angle" },
+        el("div", { class: "brief-angle-title" }, item.name || "—"),
+        item.title_or_affiliation ? el("p", { class: "brief-why" }, item.title_or_affiliation) : null,
+        item.position ? el("p", {}, item.position) : null,
+        item.source_url ? el("a", { href: item.source_url, target: "_blank", rel: "noreferrer" }, "查看来源") : null,
+      ))));
+  }
+
+  if (visuals.length) {
+    parts.push(el("div", { class: "brief-block" },
+      el("div", { class: "brief-block-title" }, `视觉参考 · ${visuals.length}`),
+      ...visuals.map((item) => el("div", { class: "brief-angle" },
+        el("p", {}, item.description || "—"),
+        item.what_works ? el("p", { class: "brief-why" }, `有效之处：${item.what_works}`) : null,
+        item.url ? el("a", { href: item.url, target: "_blank", rel: "noreferrer" }, "查看参考") : null,
+      ))));
+  }
+
+  return parts.length ? el("div", {}, ...parts) : el("div", { class: "tab-empty" }, "没有观点或视觉参考。");
+}
+
+function renderResearchBackground(request) {
+  if (!request) return null;
+  const background = request.research_background || {};
+  const videos = request.reference_videos || [];
+  if (!request.topic && !background.text && !background.excerpt && !videos.length) return null;
+  const meta = [
+    background.run_id ? `任务 ${background.run_id}` : "",
+    background.platform || "",
+    background.chars ? `文字稿 ${background.chars} 字` : "",
+  ].filter(Boolean).join(" · ");
+  const objects = request.research_objects || [];
+  const requirements = [
+    request.topic ? el("p", {}, request.topic) : null,
+    objects.length ? el("p", { class: "brief-why" }, `调研对象：${objects.join("；")}`) : null,
+    request.requirements ? el("p", { class: "brief-why" }, `补充要求：${request.requirements}`) : null,
+  ].filter(Boolean);
+
+  return el("div", { class: "brief-bg" },
+    el("div", { class: "brief-block-title" }, "调研背景"),
+    el("div", { class: "brief-bg-grid" },
+      el("div", { class: "brief-bg-card" },
+        el("div", { class: "brief-block-title" }, "任务提示词"),
+        meta ? el("p", { class: "brief-date" }, meta) : null,
+        el("p", { class: "brief-bg-text" },
+          background.text || background.excerpt || "发起调研时没有引用参考库中的文案。")),
+      el("div", { class: "brief-bg-card" },
+        el("div", { class: "brief-block-title" }, "调研要求"),
+        ...(requirements.length ? requirements : [el("p", { class: "brief-why" }, "—")])),
+      el("div", { class: "brief-bg-card" },
+        el("div", { class: "brief-block-title" }, "参考视频"),
+        ...(videos.length
+          ? videos.map((url) => el("p", {},
+              el("a", { href: url, target: "_blank", rel: "noreferrer" }, url)))
+          : [el("p", { class: "brief-why" }, "发起调研时没有填参考视频。")]),
+      ),
+    ),
+  );
+}
+
+function rmapSection(title, count, detailTab, ...body) {
+  return el("section", { class: "rmap-sec" },
+    el("div", { class: "rmap-sec-title" },
+      title,
+      count != null ? el("span", { class: "rmap-count" }, String(count)) : null,
+      detailTab ? el("button", {
+        class: "rmap-detail",
+        type: "button",
+        onclick: () => { briefView = "detail"; briefTab = detailTab; render(); },
+      }, "明细 →") : null),
+    ...body);
+}
+
+function renderAngleCard(angle, index) {
+  const grounded = Array.isArray(angle.grounded_in) ? angle.grounded_in : [];
+  const typeLabel = { contrarian: "反常识", evergreen: "常青", trending: "时效", timely: "时效" }[angle.type] || angle.type;
+  return el("article", { class: `rmap-angle${angle.type === "contrarian" ? " is-contrarian" : ""}` },
+    el("div", { class: "rmap-angle-head" },
+      el("span", { class: "rmap-angle-no" }, String(index + 1).padStart(2, "0")),
+      el("span", { class: "rmap-angle-name" }, angle.name || ""),
+      typeLabel ? el("span", { class: "rmap-tag" }, typeLabel) : null),
+    angle.hook ? el("p", { class: "rmap-angle-hook" }, angle.hook) : null,
+    angle.why_now ? el("p", { class: "rmap-angle-why" }, el("b", {}, "为什么现在 "), angle.why_now) : null,
+    grounded.length ? el("div", { class: "rmap-ground" },
+      el("div", { class: "rmap-ground-label" }, `支撑证据 ${grounded.length}`),
+      el("ul", {}, ...grounded.slice(0, 3).map((item) => el("li", {}, item))),
+      grounded.length > 3 ? el("div", { class: "rmap-more" }, `另有 ${grounded.length - 3} 条`) : null,
+    ) : null,
+  );
+}
+
+function renderResearchVerdict(brief) {
+  const summary = String(brief.research_summary || "").trim();
+  if (!summary) return null;
+  return el("section", { class: "rmap-sec rmap-verdict" },
+    el("div", { class: "rmap-sec-title" }, "研究结论"),
+    el("p", { class: "rmap-verdict-text" }, summary),
+  );
+}
+
+function renderResearchDeliverables(brief, request) {
+  const rows = [];
+  const add = (label, count, action, actionLabel) => rows.push(el("div", { class: "rmap-deliver" },
+    el("span", { class: "rmap-deliver-name" }, label),
+    count != null ? el("span", { class: "rmap-deliver-count" }, String(count)) : null,
+    action ? el("button", {
+      class: "rmap-detail",
+      type: "button",
+      onclick: action,
+    }, actionLabel) : null,
+  ));
+  const openTab = (tab) => () => { briefView = "detail"; briefTab = tab; render(); };
+
+  add("研究简报 · research_brief.json", null,
+    () => { artifactFormat = "json"; render(); }, "查看 JSON");
+  add("切入角度", (brief.angles_discovered || []).length, openTab("angles"), "查看 →");
+  add("来源", (brief.sources || []).length, openTab("sources"), "查看 →");
+  add("数据点", (brief.data_points || []).length, openTab("points"), "查看 →");
+  add("专家观点", (brief.expert_voices || []).length, openTab("voices"), "查看 →");
+  add("视觉参考", (brief.visual_references || []).length, openTab("voices"), "查看 →");
+
+  const videos = Array.isArray(request?.reference_videos) ? request.reference_videos : [];
+  return el("section", { class: "rmap-sec" },
+    el("div", { class: "rmap-sec-title" }, "产出物"),
+    ...rows,
+    videos.length ? el("div", { class: "rmap-refs" },
+      el("div", { class: "rmap-refs-label" }, `参考视频 ${videos.length}`),
+      ...videos.map((url) => el("a", {
+        href: url, target: "_blank", rel: "noreferrer",
+      }, url))) : null,
+  );
+}
+
+function renderVoiceCards(experts) {
+  if (!experts.length) return null;
+  return rmapSection("核心观点", experts.length, "voices",
+    el("div", { class: "rmap-voice-cards" },
+      ...experts.map((item) => el("article", { class: "rmap-voice-card" },
+        el("div", { class: "rmap-voice-head" },
+          el("span", { class: "rmap-voice-name" }, item.name || "—"),
+          item.contrarian ? el("span", { class: "rmap-tag is-contra" }, "反方") : null,
+        ),
+        item.title_or_affiliation ? el("div", { class: "rmap-meta" }, item.title_or_affiliation) : null,
+        item.position ? el("p", { class: "rmap-why" }, item.position) : null,
+        item.source_url ? el("a", {
+          class: "rmap-voice-src", href: item.source_url, target: "_blank", rel: "noreferrer",
+        }, "原文 ↗") : null,
+      ))),
+  );
+}
+
+function renderResearchMap(brief, request) {
+  const landscape = brief.landscape || {};
+  const existing = Array.isArray(landscape.existing_content) ? landscape.existing_content : [];
+  const gaps = Array.isArray(landscape.underserved_gaps) ? landscape.underserved_gaps : [];
+  const trending = brief.trending || {};
+  const developments = Array.isArray(trending.recent_developments) ? trending.recent_developments : [];
+  const experts = Array.isArray(brief.expert_voices) ? brief.expert_voices : [];
+  const points = Array.isArray(brief.data_points) ? brief.data_points : [];
+  const angles = Array.isArray(brief.angles_discovered) ? brief.angles_discovered : [];
+  const misconceptions = Array.isArray((brief.audience_insights || {}).misconceptions)
+    ? brief.audience_insights.misconceptions : [];
+
+  const rows = [];
+  const top = el("div", { class: "rmap-top" },
+    renderResearchVerdict(brief),
+    renderResearchDeliverables(brief, request));
+  rows.push(top);
+  const voices = renderVoiceCards(experts);
+  if (voices) rows.push(voices);
+
+  if (existing.length || gaps.length || developments.length) {
+    const landscapeSec = (existing.length || gaps.length) ? rmapSection("内容格局", existing.length, "angles",
+      el("div", { class: "rmap-cards" },
+        ...existing.slice(0, 3).map((item) => el("article", { class: "rmap-card" },
+          el("div", { class: "rmap-card-title" }, item.title || "—"),
+          el("div", { class: "rmap-meta" }, [item.source, item.angle].filter(Boolean).join(" · ")),
+          item.what_it_misses
+            ? el("p", { class: "rmap-gap" }, el("b", {}, "未覆盖"), item.what_it_misses)
+            : null,
+        ))),
+      gaps.length
+        ? el("div", { class: "rmap-chips" },
+          el("span", { class: "rmap-chip-label" }, "缺口"),
+          ...gaps.slice(0, 6).map((gap) => el("span", { class: "rmap-chip" }, gap)))
+        : null,
+    ) : null;
+    const trendSec = developments.length ? rmapSection("趋势信号", developments.length, "trend",
+      ...developments.slice(0, 4).map((item) => el("div", { class: "rmap-trend" },
+        el("span", { class: "rmap-date" }, String(item.date || "").slice(5)),
+        el("div", { class: "rmap-trend-body" },
+          el("div", { class: "rmap-trend-title" }, item.headline || "—"),
+          item.relevance ? el("p", { class: "rmap-why" }, item.relevance) : null,
+        ),
+      )),
+    ) : null;
+    rows.push(el("div", { class: "rmap-row" }, landscapeSec, trendSec));
+  }
+
+  if (points.length) {
+    rows.push(rmapSection("数据与事实", points.length, "points",
+      el("div", { class: "rmap-points" },
+        ...points.map((point) => el("div", { class: "rmap-point" },
+          el("p", {}, point.claim || "—"),
+          el("div", { class: "rmap-meta" },
+            [point.source_name, point.credibility, point.usable_as].filter(Boolean).join(" · ")),
+        ))),
+    ));
+  }
+
+  if (angles.length) {
+    rows.push(rmapSection("切入角度", angles.length, "angles",
+      el("div", { class: "rmap-angles" }, ...angles.map(renderAngleCard))));
+  }
+
+  if (misconceptions.length) {
+    rows.push(rmapSection("认知误区", misconceptions.length, "trend",
+      el("div", { class: "rmap-myths" },
+        ...misconceptions.map((item) => el("div", { class: "rmap-myth" },
+          el("div", { class: "rmap-myth-wrong" }, el("b", {}, "误解"), item.myth || "—"),
+          el("div", { class: "rmap-myth-right" }, el("b", {}, "实际"), item.reality || "—"))))));
+  }
+
+  return el("div", { class: "rmap" }, ...rows);
+}
+
+function artifactReviewContent(name, artifact, s) {
   if (name === "brief") {
     return [
       artifact.hook ? el("p", { class: "approval-lead" }, artifact.hook) : null,
@@ -767,25 +1073,56 @@ function artifactReviewContent(name, artifact) {
     const angles = Array.isArray(artifact.angles_discovered) ? artifact.angles_discovered : [];
     const points = Array.isArray(artifact.data_points) ? artifact.data_points : [];
     const sources = Array.isArray(artifact.sources) ? artifact.sources : [];
+    const trending = artifact.trending || {};
+    const trendCount = (trending.recent_developments || []).length
+      + (trending.active_discussions || []).length;
+    const voiceCount = (artifact.expert_voices || []).length
+      + (artifact.visual_references || []).length;
     const tabs = [
       { key: "sources", label: "来源", count: sources.length },
       { key: "points", label: "数据点", count: points.length },
       { key: "angles", label: "角度", count: angles.length },
+      ...(trendCount ? [{ key: "trend", label: "趋势", count: trendCount }] : []),
+      ...(voiceCount ? [{ key: "voices", label: "观点", count: voiceCount }] : []),
     ];
     const current = tabs.some((tab) => tab.key === briefTab) ? briefTab : "sources";
+    const panel = current === "sources" ? renderSourceList(sources, false)
+      : current === "points" ? renderDataPointTable(points, false)
+      : current === "angles"
+        ? el("div", {}, renderAngleList(angles, false), renderBriefLandscape(artifact))
+        : current === "trend" ? renderBriefTrend(artifact)
+        : renderBriefVoices(artifact);
+    const viewBar = el("div", { class: "brief-views" },
+      el("button", {
+        class: `brief-view${briefView === "map" ? " is-active" : ""}`,
+        type: "button",
+        onclick: () => { briefView = "map"; render(); },
+      }, "研究地图"),
+      el("button", {
+        class: `brief-view${briefView === "detail" ? " is-active" : ""}`,
+        type: "button",
+        onclick: () => { briefView = "detail"; render(); },
+      }, "明细"),
+    );
     return [
       artifact.research_date
         ? el("p", { class: "brief-date" }, `调研日期 ${artifact.research_date}`)
         : null,
-      artifact.research_summary ? el("p", { class: "brief-summary" }, artifact.research_summary) : null,
-      el("div", { class: "brief-tabs" }, tabs.map((tab) => el("button", {
-        class: `brief-tab${tab.key === current ? " is-active" : ""}`,
-        type: "button",
-        onclick: () => { briefTab = tab.key; render(); },
-      }, `${tab.label} ${tab.count}`))),
-      current === "sources" ? renderSourceList(sources, false)
-        : current === "points" ? renderDataPointTable(points, false)
-        : renderAngleList(angles, false),
+      artifact.research_summary && briefView !== "map"
+        ? el("p", { class: "brief-summary" }, artifact.research_summary)
+        : null,
+      viewBar,
+      briefView === "map"
+        ? renderResearchMap(artifact, s && s.request)
+        : [
+          el("div", { class: "brief-tabs" }, tabs.map((tab) => el("button", {
+            class: `brief-tab${tab.key === current ? " is-active" : ""}`,
+            type: "button",
+            onclick: () => { briefTab = tab.key; render(); },
+          }, `${tab.label} ${tab.count}`))),
+          panel,
+        ],
+      renderResearchBackground(s && s.request),
     ].filter(Boolean);
   }
   if (name === "script") {
@@ -894,8 +1231,8 @@ function artifactReviewTitle(name, artifact, s) {
 function renderApprovalReview(s) {
   const awaiting = s.stages.find((item) => item.status === "awaiting_human");
   if (!awaiting) return null;
-  // The approval card belongs to 当前待办 only — each tab shows its own content.
-  if (boardTab !== "todo") return null;
+  // The approval card lives on the 待办 tab (and the dedicated 当前待办 page).
+  if (!isTodoView && boardTab !== "todo") return null;
 
   const names = artifactNamesForStage(awaiting);
   const entries = names
@@ -913,14 +1250,14 @@ function renderApprovalReview(s) {
   },
     el("div", { class: "approval-artifact-kicker" }, humanize(name)),
     el("h2", {}, artifactReviewTitle(name, artifact, s)),
-    ...artifactReviewContent(name, artifact),
+    ...artifactReviewContent(name, artifact, s),
   ));
 
   if (!artifacts.length) {
     artifacts.push(el("div", { class: "approval-missing", role: "alert" },
       el("b", {}, "没有找到可审阅的内容。 "),
       names.length
-        ? `检查点 ${stageLabel(awaiting.name)} 声明了 ${names.map(humanize).join(", ")}，但 Backlot 无法加载。`
+        ? `检查点 ${stageLabel(awaiting.name)} 声明了 ${names.map(humanize).join(", ")}，但 OpenMontage 无法加载。`
         : `检查点 ${stageLabel(awaiting.name)} 没有声明工件。`,
     ));
   }
@@ -1090,33 +1427,6 @@ function renderActivityPanel(s) {
 // board tabs: todo, stage artifacts, activity, decision log
 // ---------------------------------------------------------------------------
 
-function todoItems(s) {
-  const items = [];
-  for (const st of s.stages) {
-    const label = stageLabel(st.name);
-    if (st.status === "awaiting_human") {
-      items.push({ stage: st.name, label, kind: "等待审批", text: "在聊天中回复审批意见后继续" });
-    } else if (st.status === "in_progress" && st.stalled) {
-      items.push({
-        stage: st.name, label, kind: "可能停滞",
-        text: `${st.stalled_minutes} 分钟无活动，建议向代理询问状态`,
-      });
-    } else if (st.status === "in_progress") {
-      const done = st.partial_progress && st.partial_progress.completed_scene_ids;
-      items.push({
-        stage: st.name, label, kind: "进行中",
-        text: Array.isArray(done) ? `${done.length} 个场景已完成` : "代理正在推进该阶段",
-      });
-    } else if (st.status === "failed") {
-      items.push({
-        stage: st.name, label, kind: "失败",
-        text: st.error ? String(st.error).slice(0, 120) : "阶段失败，需要处理",
-      });
-    }
-  }
-  return items;
-}
-
 const ARTIFACT_VISUALS = {
   script: renderScriptCard,
   scene_plan: renderStoryboard,
@@ -1160,7 +1470,7 @@ function stageSummaryCard(s, name, artifact) {
   return el("article", { class: "stage-artifact-card" },
     el("div", { class: "artifact-kicker" }, name),
     el("h3", {}, artifactReviewTitle(name, artifact, s)),
-    ...artifactReviewContent(name, artifact),
+    ...artifactReviewContent(name, artifact, s),
   );
 }
 
@@ -1223,6 +1533,25 @@ function renderArtifactsPanel(s) {
     }
     body.append(block);
   }
+  const actions = [];
+  if (selectedStage === "research" && s.artifacts.research_brief) {
+    actions.push(el("button", {
+      class: "btn-start artifact-action",
+      type: "button",
+      title: s.started === false ? "启动项目并进入提案" : "查看提案阶段成果",
+      onclick: () => (s.started === false ? openStartProject() : selectStage("proposal")),
+    }, "做提案"));
+  }
+  if (selectedStage === "proposal") {
+    const approved = st.status === "completed";
+    actions.push(el("button", {
+      class: "btn-start artifact-action",
+      type: "button",
+      title: approved ? "查看脚本阶段成果" : "提案完成并批准后才能写脚本",
+      ...(approved ? {} : { disabled: "disabled" }),
+      onclick: () => selectStage("script"),
+    }, "写脚本"));
+  }
   return el("div", {},
     el("div", { class: "stage-output-head" },
       isRenderReport
@@ -1236,6 +1565,7 @@ function renderArtifactsPanel(s) {
         formatButton("card", "卡片"),
         formatButton("json", "JSON"),
       ),
+      actions.length ? el("div", { class: "artifact-actions" }, ...actions) : null,
     ),
     body);
 }
@@ -1249,14 +1579,15 @@ function renderDecisionsPanel(s) {
 function renderBoardTabs(s) {
   const decisions = decisionEntries(s).length;
   const activity = activityRows(s).length;
-  const panel = boardTab === "artifacts" ? renderArtifactsPanel(s)
+  const todos = todoItems(s).length;
+  const panel = boardTab === "todo" ? renderTodoTab(s)
     : boardTab === "activity" ? renderActivityPanel(s)
     : boardTab === "decisions" ? renderDecisionsPanel(s)
-    : renderTodoPanel(s);
+    : el("div", {}, renderRail(s), renderArtifactsPanel(s));
   return el("section", { class: "board-tabs-wrap" },
     el("div", { class: "board-tabs" },
-      tabButton("todo", "当前待办", todoItems(s).length),
-      tabButton("artifacts", "阶段成果", selectedStage ? stageArtifactNames(s, selectedStage).length : 0),
+      tabButton("todo", "当前待办", todos),
+      tabButton("artifacts", "成果", selectedStage ? stageArtifactNames(s, selectedStage).length : 0),
       tabButton("activity", "活动", activity),
       tabButton("decisions", "决策记录", decisions),
     ),
@@ -1487,31 +1818,57 @@ function renderFoundMedia(s) {
     grid);
 }
 
-function renderNoState(s) {
-  if (s.has_pipeline_state) return null;
-  if (s.started === false && s.pipeline.pipeline_type === "research") {
-    return el("div", { class: "notice", style: "border-color:#2b2b33;background:var(--surface-2);color:var(--text-3)" },
-      el("span", { style: "font-size:calc(15px * var(--fs-scale))" }, "◌"),
-      el("span", {},
-        el("b", { style: "color:var(--text-2)" }, "调研占坑已创建。 "),
-        "让 agent 按 project_request.json 开始调研；拿到报告后，点击上方“启动项目”补充制作信息。"));
-  }
-  return el("div", { class: "notice", style: "border-color:#2b2b33;background:var(--surface-2);color:var(--text-3)" },
-    el("span", { style: "font-size:calc(15px * var(--fs-scale))" }, "◌"),
-    el("span", {},
-      el("b", { style: "color:var(--text-2)" }, "没有管线状态。 "),
-      "这个项目没有检查点，Backlot 正在显示磁盘上发现的文件。 ",
-      "遵循检查点协议的生产会显示完整看板。"));
+function starterPrompt(s) {
+  const id = s.project_id || projectId;
+  const pipeline = s.pipeline?.pipeline_type || "animated-explainer";
+  return [
+    `继续项目 ${id}。读取 projects/${id}/project_request.json 和 AGENT_GUIDE.md，`,
+    `按 ${pipeline} pipeline 的阶段顺序执行。先完成 research（若该 pipeline 有）与 proposal，`,
+    "在提案审批点暂停，汇报方案、成本和风险，等我批准后再继续。每个阶段按规范写入 checkpoint。",
+  ].join("\n");
 }
 
-function renderAwaitingNotice(s) {
-  const awaiting = s.stages.find((x) => x.status === "awaiting_human");
-  if (!awaiting) return null;
-  return el("div", { class: "notice" },
-    el("span", { style: "font-size:calc(16px * var(--fs-scale))" }, "◈"),
-    el("span", {},
-      el("b", {}, `${stageLabel(awaiting.name)}阶段正在等待你的审阅。 `),
-      "代理已停在此关口 — 请在 ", el("b", {}, "聊天中"), " 回复批准或提出修改。"));
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const area = el("textarea", { style: "position:fixed;opacity:0" });
+    area.value = text;
+    document.body.append(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    return ok;
+  }
+}
+
+function renderTodoTab(s) {
+  if (!s.has_pipeline_state) {
+    const copy = el("button", { class: "notice-copy", type: "button" }, "复制指令");
+    const notice = el("div", { class: "notice", style: "margin:0 0 10px" },
+      el("span", { style: "font-size:calc(16px * var(--fs-scale))" }, "◈"),
+      el("b", {}, "当前待办"),
+      el("span", {}, "复制启动指令，去 Codex 继续执行"),
+      copy,
+    );
+    copy.addEventListener("click", async () => {
+      const text = starterPrompt(s);
+      const ok = await copyText(text);
+      copy.textContent = ok ? "已复制" : "复制失败";
+      if (!ok && !notice.querySelector(".notice-manual")) {
+        notice.append(el("pre", { class: "notice-manual" }, text));
+      }
+      setTimeout(() => { copy.textContent = "复制指令"; }, 1800);
+    });
+    return el("div", {}, notice,
+      el("p", { class: "todo-hint" },
+        "还没有检查点，OpenMontage 正在显示磁盘上发现的文件。遵循检查点协议的生产会显示完整看板。"));
+  }
+  return el("div", {},
+    el("p", { class: "todo-hint" }, "查看或是通过与 AI 聊天来处理"),
+    renderTodoPanel(s),
+    renderApprovalReview(s));
 }
 
 // ---------------------------------------------------------------------------
@@ -1688,27 +2045,26 @@ function render() {
   if (!selectedStage || !s.stages.some((st) => st.name === selectedStage)) {
     selectedStage = currentStageName(s);
   }
-  document.title = `Backlot 看板 — ${s.title}`;
+  document.title = isTodoView ? `当前待办 — ${s.title}` : `OpenMontage 看板 — ${s.title}`;
   document.body.classList.toggle("first", firstPaint);
   firstPaint = false;
   app.innerHTML = "";
   app.append(renderSlate(s));
-  const renderPicker = renderRenderPicker(s);
-  if (renderPicker) app.append(renderPicker);
-  const awaitingNotice = renderAwaitingNotice(s);
-  if (awaitingNotice) app.append(awaitingNotice);
-  app.append(renderRail(s));
-  app.append(renderBoardTabs(s));
-  const noState = renderNoState(s);
-  if (noState) app.append(noState);
-
-  const main = el("div", { class: "main-col" });
-  const approvalReview = renderApprovalReview(s);
-  if (approvalReview) main.append(approvalReview);
-
-  if (main.childNodes.length) {
-    app.append(el("div", { class: "board solo" }, main));
+  if (isTodoView) {
+    const review = renderApprovalReview(s);
+    app.append(
+      el("div", { class: "todo-view" },
+        el("a", { class: "todo-back", href: `/p/${encodedProjectId}` }, "← 返回看板"),
+        el("h1", { class: "todo-title" }, "当前待办"),
+        el("p", { class: "todo-sub" }, `${todoItems(s).length} 项`),
+        renderTodoPanel(s),
+        review,
+      ),
+    );
+    return;
   }
+  app.append(renderBoardChips(s));
+  app.append(renderBoardTabs(s));
 }
 
 // Defensive normalization (F-02): the server contract guarantees these

@@ -3,48 +3,131 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Backlot — 选题工作台</title>
+<title>OpenMontage — 采集器</title>
 <link rel="stylesheet" href="/ui/board.css">
 </head>
 <body class="research-page">
 <div class="wrap">
   <header class="slate">
     <div>
-      <h1>选题工作台</h1>
+      <h1>采集器</h1>
     </div>
     <span class="chip" id="runCount">加载中…</span>
     <div class="spacer"></div>
+    <button class="btn-new" id="collectBtn" type="button">＋ 采集</button>
   </header>
   <section class="tp-section">
-    <div class="tp-section-head">
-      <span class="rd-sec-num">01</span>
-      <h2 class="rd-sec-title">执行策略</h2>
-      <span class="rd-sec-sub">按策略采集竞品视频并转成文字稿</span>
-      <div class="spacer"></div>
-      <button class="tp-login" type="button" id="douyinLogin">抖音登录</button>
+    <div class="ideas-toolbar ideas-toolbar-single">
+      <input class="ideas-search" id="runKeyword" type="search" placeholder="关键词">
+      <input class="ideas-search ideas-search-account" id="runAccountFilter" type="search" placeholder="账号">
+      <select class="ideas-select" id="runSourceFilter">
+        <option value="">全部来源</option>
+        <option value="抖音">抖音</option>
+        <option value="B站">B站</option>
+      </select>
+      <select class="ideas-select" id="runModeFilter">
+        <option value="">全部方式</option>
+        <option value="keyword">关键词</option>
+        <option value="account">账号</option>
+        <option value="hot">热榜</option>
+        <option value="urls">链接</option>
+      </select>
+      <select class="ideas-select" id="runStatusFilter">
+        <option value="">全部状态</option>
+        <option value="queued">排队中</option>
+        <option value="running">执行中</option>
+        <option value="done">完成</option>
+        <option value="failed">失败</option>
+        <option value="cancelled">已取消</option>
+      </select>
+      <button class="ideas-search-btn" id="runSearchBtn" type="button">搜索</button>
+      <button class="ideas-clear" id="runClear" type="button">清除</button>
     </div>
-    <form class="tp-form" id="runForm">
-      <label class="nf-field tp-strategy">
-        <span class="nf-label">策略</span>
-        <select id="strategySelect"></select>
-      </label>
-      <div class="tp-fields" id="strategyFields"></div>
-      <div class="tp-submit-wrap">
-        <button class="nf-submit" type="submit" id="runBtn">开始执行</button>
-        <span class="tp-form-msg" id="formMsg"></span>
-      </div>
-    </form>
-  </section>
-  <section class="tp-section">
-    <div class="tp-section-head">
-      <span class="rd-sec-num">02</span>
-      <h2 class="rd-sec-title">执行结果</h2>
-      <span class="rd-sec-sub" id="resultMeta"></span>
-    </div>
-    <div class="tp-runs" id="runs"></div>
-    <div id="results"><p class="hint">还没有执行记录。选一个策略开始。</p></div>
+    <div id="runs"><p class="hint">加载中…</p></div>
   </section>
 </div>
+<div class="modal-bg" id="collectModal">
+  <span class="modal-close" id="collectClose">ESC · 关闭</span>
+  <div class="modal-page">
+    <div class="nf-card">
+      <h2 class="nf-title">新建采集</h2>
+      <p class="nf-sub">选择平台和采集方式。关键词、账号、热榜、链接为四种方式，只能选一种。需要登录的内容先点对应平台的登录。</p>
+      <form class="nf-form" id="runForm">
+        <div class="tp-fields tp-modal-fields">
+          <label class="nf-field tp-field">
+            <span class="nf-label">平台 *</span>
+            <select id="platformSelect">
+              <option value="bilibili">B站</option>
+              <option value="douyin">抖音</option>
+            </select>
+          </label>
+          <label class="nf-field tp-field">
+            <span class="nf-label">方式 *</span>
+            <select id="collectMode">
+              <option value="keyword">关键词</option>
+              <option value="account">账号</option>
+              <option value="hot">热榜</option>
+              <option value="urls">链接</option>
+            </select>
+          </label>
+        </div>
+        <div class="tp-fields tp-modal-fields">
+          <label class="nf-field tp-field tp-mode-field" id="keywordField">
+            <span class="nf-label">关键词</span>
+            <input id="inputKeyword" type="text" placeholder="例如：AI 剪辑">
+          </label>
+          <label class="nf-field tp-field tp-mode-field" id="accountField" hidden>
+            <span class="nf-label">账号</span>
+            <input id="inputAccount" type="text" placeholder="UP主主页或 UID">
+          </label>
+          <div class="nf-field tp-field tp-mode-field" id="hotField" hidden>
+            <span class="nf-label">热榜</span>
+            <p class="nf-hint">采集当前平台的实时热榜，无需填写关键词或账号。</p>
+          </div>
+        </div>
+        <label class="nf-field tp-mode-field" id="urlsField" hidden>
+          <span class="nf-label">链接</span>
+          <textarea id="inputUrls" rows="3" placeholder="每行一个视频链接，B站 / 抖音均可"></textarea>
+        </label>
+        <div class="tp-fields tp-modal-fields">
+          <label class="nf-field tp-field">
+            <span class="nf-label">取前几条</span>
+            <input id="inputLimit" type="number" min="1" value="10">
+          </label>
+          <label class="nf-field tp-field">
+            <span class="nf-label">时长上限（秒，0=不限）</span>
+            <input id="inputMaxDuration" type="number" min="0" value="0">
+          </label>
+        </div>
+        <div class="nf-field">
+          <span class="nf-label">期待的采集内容</span>
+          <div class="tp-expect" id="expectOptions">
+            <label><input type="checkbox" value="transcript" checked> 文字稿</label>
+            <label><input type="checkbox" value="srt" checked> SRT</label>
+            <label><input type="checkbox" value="audio" checked> 音频</label>
+          </div>
+        </div>
+        <div class="tp-modal-logins">
+          <button class="tp-login" type="button" id="biliLogin">B站登录</button>
+          <button class="tp-login" type="button" id="douyinLogin">抖音登录</button>
+          <span class="tp-form-msg" id="formMsg"></span>
+        </div>
+        <div class="nf-actions">
+          <button class="nf-cancel" type="button" id="collectCancel">取消</button>
+          <button class="nf-submit" type="submit" id="runBtn">开始采集</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+<div class="drawer-backdrop" id="logDrawerBackdrop" hidden></div>
+<aside class="idea-drawer" id="logDrawer" aria-hidden="true">
+  <header class="idea-drawer-head">
+    <div class="idea-drawer-title" id="logDrawerTitle"></div>
+    <button class="idea-drawer-close" id="logDrawerClose" type="button">关闭</button>
+  </header>
+  <div class="idea-drawer-body" id="logDrawerBody"></div>
+</aside>
 <script type="module" src="/ui/menu.js"></script>
 <script type="module" src="/ui/topics.js"></script>
 </body>

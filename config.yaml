@@ -31,3 +31,4 @@ paths:
   styles_dir: styles
   skills_dir: skills
   output_dir: output
+  projects_dir: D:/output/openmontage   # project workspaces (env OPENMONTAGE_PROJECTS_DIR overrides)

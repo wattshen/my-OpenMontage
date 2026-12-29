@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Backlot — 项目库</title>
+<title>OpenMontage — 项目库</title>
 <link rel="stylesheet" href="/ui/board.css">
 </head>
 <body>
@@ -17,6 +17,11 @@
     <span class="live idle" id="liveBadge"><span class="dot"></span><span id="liveText">空闲</span></span>
   </header>
   <nav class="lib-nav" id="nav" hidden></nav>
+  <div class="lib-search" id="libSearch" hidden>
+    <input class="ideas-search" id="libSearchInput" type="search" autocomplete="off"
+           placeholder="搜索标题 / 项目 / 剧集 / 管线" title="多个关键词用空格分隔" aria-label="搜索项目">
+    <button class="ideas-clear" id="libSearchClear" type="button">清除</button>
+  </div>
   <div class="lib-grid" id="grid"></div>
   <p class="hint" id="empty" style="display:none">还没有项目。开始一次生产后，项目会出现在这里。</p>
 </div>

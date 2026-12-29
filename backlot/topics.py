@@ -7,8 +7,8 @@ A run is a folder under ``.backlot/topic_runs/<run_id>/``:
     audio/         downloaded audio (bestaudio)
     transcripts/   plain-text transcripts
 
-Strategies are data, not code branches in the UI: each declares its fields so
-the page can render the right form.
+Each run is built from a platform plus exactly one input: keyword, account,
+hot list, or explicit links.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import threading
 import time
 import uuid
@@ -33,97 +34,82 @@ WHISPER_MODEL = os.environ.get("OPENMONTAGE_WHISPER_MODEL", "small")
 ASR_ENGINE = (os.environ.get("OPENMONTAGE_ASR") or "auto").strip().lower()
 SENSEVOICE_DIR = REPO_ROOT / ".backlot" / "models" / "sense-voice"
 
-STRATEGIES: list[dict[str, Any]] = [
-    {
-        "id": "bilibili_keyword",
-        "label": "B站 · 关键词搜索",
-        "desc": "按关键词搜 B 站视频，按播放量取前 N 条",
-        "fields": [
-            {"name": "keyword", "label": "关键词", "type": "text", "required": True, "placeholder": "例如：AI 剪辑"},
-            {"name": "limit", "label": "取前几条", "type": "number", "default": 10},
-            {"name": "max_duration", "label": "时长上限（秒）", "type": "number", "default": 600},
-        ],
-    },
-    {
-        "id": "bilibili_popular",
-        "label": "B站 · 热门榜",
-        "desc": "拉 B 站当前热门视频，按时长过滤",
-        "fields": [
-            {"name": "limit", "label": "取前几条", "type": "number", "default": 10},
-            {"name": "max_duration", "label": "时长上限（秒）", "type": "number", "default": 600},
-        ],
-    },
-    {
-        "id": "urls",
-        "label": "手动链接（B站 / 抖音）",
-        "desc": "给一批视频链接（B站 / 抖音），逐条下载并转写；抖音链接会开浏览器取播放地址",
-        "fields": [
-            {
-                "name": "urls",
-                "label": "视频链接",
-                "type": "textarea",
-                "required": True,
-                "placeholder": "每行一个，例如\nhttps://www.bilibili.com/video/BV1xx",
-            },
-            {"name": "limit", "label": "最多几条", "type": "number", "default": 10},
-            {"name": "max_duration", "label": "时长上限（秒）", "type": "number", "default": 600},
-        ],
-    },
-    {
-        "id": "bilibili_account",
-        "label": "B站 · 账号",
-        "desc": "拉某个 UP 主最近 30 条投稿，按播放量取前 N 条",
-        "fields": [
-            {
-                "name": "mid",
-                "label": "UP主主页或 UID",
-                "type": "text",
-                "required": True,
-                "placeholder": "https://space.bilibili.com/2 或 2",
-            },
-            {"name": "limit", "label": "取前几条", "type": "number", "default": 10},
-            {"name": "max_duration", "label": "时长上限（秒）", "type": "number", "default": 600},
-        ],
-    },
-    {
-        "id": "douyin_user",
-        "label": "抖音 · 账号",
-        "desc": "用 ego 浏览器打开主页取最近作品，每条都要开一次页面取播放地址（较慢）",
-        "fields": [
-            {
-                "name": "url",
-                "label": "抖音主页链接",
-                "type": "text",
-                "required": True,
-                "placeholder": "https://www.douyin.com/user/MS4wLjABAAAA...",
-            },
-            {"name": "limit", "label": "取前几条", "type": "number", "default": 5},
-            {"name": "max_duration", "label": "时长上限（秒）", "type": "number", "default": 600},
-        ],
-    },
-    {
-        "id": "douyin_keyword",
-        "label": "抖音 · 关键词",
-        "desc": "用 ego 浏览器做抖音站内搜索；没有结果时先点「抖音登录」",
-        "fields": [
-            {"name": "keyword", "label": "关键词", "type": "text", "required": True, "placeholder": "例如：AI 剪辑"},
-            {"name": "limit", "label": "取前几条", "type": "number", "default": 5},
-            {"name": "max_duration", "label": "时长上限（秒）", "type": "number", "default": 600},
-        ],
-    },
-    {
-        "id": "douyin_hot",
-        "label": "抖音 · 热榜",
-        "desc": "拉抖音热榜词条（选题线索，不含视频与文字稿）",
-        "fields": [
-            {"name": "limit", "label": "取前几条", "type": "number", "default": 30},
-        ],
-    },
-]
+PLATFORMS = {"bilibili": "B站", "douyin": "抖音"}
+MODES = {"keyword": "关键词", "account": "账号", "hot": "热榜", "urls": "链接"}
+
+
+def _strategy_for(platform: str, mode: str) -> str:
+    if mode == "urls":
+        return "urls"
+    if platform == "bilibili":
+        return {
+            "keyword": "bilibili_keyword",
+            "account": "bilibili_account",
+            "hot": "bilibili_popular",
+        }[mode]
+    if platform == "douyin":
+        return {
+            "keyword": "douyin_keyword",
+            "account": "douyin_user",
+            "hot": "douyin_hot",
+        }[mode]
+    raise ValueError("请选择平台")
+
+
+def _platform_of(strategy: str) -> str:
+    if strategy.startswith("bilibili"):
+        return "bilibili"
+    if strategy.startswith("douyin"):
+        return "douyin"
+    return ""
+
+
+def _mode_of(strategy: str) -> str:
+    if strategy == "urls":
+        return "urls"
+    if "keyword" in strategy:
+        return "keyword"
+    if strategy in ("bilibili_account", "douyin_user"):
+        return "account"
+    if strategy in ("bilibili_popular", "douyin_hot"):
+        return "hot"
+    return ""
+
+
+def _decorate_run(run: dict[str, Any]) -> dict[str, Any]:
+    strategy = str(run.get("strategy") or "")
+    if not run.get("platform"):
+        run["platform"] = _platform_of(strategy)
+    if not run.get("mode"):
+        run["mode"] = _mode_of(strategy)
+    params = run.setdefault("params", {})
+    if not params.get("account"):
+        params["account"] = params.get("mid") or params.get("url") or ""
+    return run
+
 
 _write_lock = threading.Lock()
 _worker_lock = threading.Lock()
 _bili_session: Optional[requests.Session] = None
+
+
+def _allocate_run_id() -> str:
+    day = time.strftime("%Y%m%d")
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    with _write_lock:
+        used = []
+        for entry in RUNS_DIR.iterdir():
+            if not entry.is_dir() or not entry.name.startswith(day + "-"):
+                continue
+            tail = entry.name[len(day) + 1:]
+            if tail.isdigit():
+                used.append(int(tail))
+        seq = max(used, default=0) + 1
+        if seq > 999:
+            raise RuntimeError("今天的任务编号已用完")
+        run_id = f"{day}-{seq:03d}"
+        (RUNS_DIR / run_id).mkdir(parents=True, exist_ok=True)
+        return run_id
 
 
 def _bili_get(url: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -146,10 +132,6 @@ def _bili_get(url: str, params: dict[str, Any]) -> dict[str, Any]:
                 continue
             raise
     raise RuntimeError("B站接口不可用")
-
-
-def list_strategies() -> list[dict[str, Any]]:
-    return STRATEGIES
 
 
 def _now() -> str:
@@ -265,6 +247,67 @@ def _bili_view(url: str) -> Optional[dict[str, Any]]:
     return _bili_item(data.get("data") or {}, "bilibili_url")
 
 
+def _subtitle_cues(url: str) -> list[dict[str, Any]]:
+    if not url:
+        return []
+    res = requests.get(url, headers=BILI_HEADERS, timeout=20)
+    res.raise_for_status()
+    body = (res.json() or {}).get("body") or []
+    cues = []
+    for row in body:
+        text = str(row.get("content") or "").strip()
+        if text:
+            cues.append({
+                "from": float(row.get("from") or 0),
+                "to": float(row.get("to") or 0),
+                "text": text,
+            })
+    return cues
+
+
+def _srt_time(seconds: float) -> str:
+    ms = int(round(seconds * 1000))
+    hours, ms = divmod(ms, 3600000)
+    minutes, ms = divmod(ms, 60000)
+    secs, ms = divmod(ms, 1000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d},{ms:03d}"
+
+
+def _to_srt(cues: list[dict[str, Any]]) -> str:
+    blocks = []
+    for number, cue in enumerate(cues, 1):
+        blocks.append(
+            f"{number}\n{_srt_time(cue['from'])} --> {_srt_time(cue['to'])}\n{cue['text']}\n"
+        )
+    return "\n".join(blocks)
+
+
+def _bili_subtitle_cues(bvid: str, known_url: str = "") -> list[dict[str, Any]]:
+    """登录态下由 ego 给出字幕地址；未提供时退回匿名查询。"""
+    url = known_url
+    if not url:
+        view = _bili_get(
+            "https://api.bilibili.com/x/web-interface/view", {"bvid": bvid}
+        )
+        if view.get("code") != 0:
+            return []
+        data = view.get("data") or {}
+        pages = data.get("pages") or []
+        cid = (pages[0] or {}).get("cid") if pages else data.get("cid")
+        if not cid:
+            return []
+        info = _bili_get(
+            "https://api.bilibili.com/x/player/v2", {"bvid": bvid, "cid": cid}
+        )
+        subs = ((info.get("data") or {}).get("subtitle") or {}).get("subtitles") or []
+        if not subs:
+            return []
+        url = str(subs[0].get("subtitle_url") or "")
+    if url.startswith("//"):
+        url = "https:" + url
+    return _subtitle_cues(url)
+
+
 def _ytdlp_meta(url: str) -> Optional[dict[str, Any]]:
     import yt_dlp
 
@@ -357,11 +400,12 @@ def _douyin_map(links: list[str]) -> dict[str, dict[str, Any]]:
 def _collect_douyin_user(url: str, limit: int) -> list[dict[str, Any]]:
     from backlot import browser
 
-    data = browser.douyin_links(url, limit)
+    pool = min(30, max(limit * 3, limit + 5))
+    data = browser.douyin_links(url, pool)
     links = data.get("links") or []
     if not links:
         raise RuntimeError("主页没有读到作品：确认链接正确，或先在 ego 浏览器登录抖音")
-    items = _douyin_items(browser.douyin_videos(links[:limit]))
+    items = _douyin_items(browser.douyin_videos(links[:pool]))
     for item in items:
         item["author"] = data.get("author") or ""
         item["source"] = "douyin_user"
@@ -371,11 +415,12 @@ def _collect_douyin_user(url: str, limit: int) -> list[dict[str, Any]]:
 def _collect_douyin_keyword(keyword: str, limit: int) -> list[dict[str, Any]]:
     from backlot import browser
 
-    data = browser.douyin_search(keyword, limit)
+    pool = min(20, max(limit * 3, limit + 5))
+    data = browser.douyin_search(keyword, pool)
     links = data.get("links") or []
     if not links:
         raise RuntimeError("抖音搜索没有返回结果：确认 ego 浏览器已登录抖音")
-    return _douyin_items(browser.douyin_videos(links[:limit]))
+    return _douyin_items(browser.douyin_videos(links[:pool]))
 
 
 def _collect_douyin_hot(limit: int) -> list[dict[str, Any]]:
@@ -445,6 +490,8 @@ def _download_audio(url: str, target: Path) -> Path:
         "no_warnings": True,
         "format": "bestaudio/best",
         "noplaylist": True,
+        "socket_timeout": 30,
+        "retries": 3,
         "outtmpl": str(target.with_suffix(".%(ext)s")),
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
@@ -456,7 +503,25 @@ def _download_audio(url: str, target: Path) -> Path:
 
 
 def _download_media(url: str, target: Path) -> Path:
-    """抖音 CDN 直链：带 Referer 就能下，链接约 1 小时后过期。"""
+    """抖音 CDN 直链：只抽音轨；抽不出来再退回整段下载。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    audio = target.with_suffix(".m4a")
+    audio.unlink(missing_ok=True)
+    cmd = [
+        "ffmpeg", "-y", "-nostdin", "-loglevel", "error",
+        "-rw_timeout", "30000000",
+        "-headers", f"Referer: https://www.douyin.com/\r\nUser-Agent: {UA}\r\n",
+        "-i", url, "-vn", "-acodec", "copy", str(audio),
+    ]
+    proc = None
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=600)
+    except (OSError, subprocess.TimeoutExpired):
+        proc = None
+    if proc is not None and proc.returncode == 0 and audio.is_file() and audio.stat().st_size:
+        return audio
+    audio.unlink(missing_ok=True)
+
     res = requests.get(
         url,
         headers={"User-Agent": UA, "Referer": "https://www.douyin.com/"},
@@ -534,8 +599,9 @@ def _transcribe(engine: str, model: Any, audio: Path) -> tuple[str, str]:
         result = stream.result
         text = result.text.strip()
         # SenseVoice is strong on Chinese and weak on English; reroute English
-        # audio to Whisper, which is the opposite.
-        if text and "en" in (result.lang or ""):
+        # audio to Whisper, which is the opposite. Its language tag misfires on
+        # Chinese audio with an English intro, so also require mostly-ASCII text.
+        if text and "en" in (result.lang or "") and _ascii_ratio(text) > 0.7:
             try:
                 return "whisper", _whisper_text(audio)
             except Exception:
@@ -544,8 +610,17 @@ def _transcribe(engine: str, model: Any, audio: Path) -> tuple[str, str]:
     return "whisper", _whisper_text(audio)
 
 
+def _ascii_ratio(text: str) -> float:
+    letters = [ch for ch in text if ch.isalpha()]
+    if not letters:
+        return 0.0
+    return sum(1 for ch in letters if ch.isascii()) / len(letters)
+
+
 def _whisper_text(audio: Path) -> str:
-    segments, _info = _whisper().transcribe(str(audio), vad_filter=True)
+    segments, _info = _whisper().transcribe(
+        str(audio), vad_filter=True, beam_size=1, condition_on_previous_text=False
+    )
     lines = [segment.text.strip() for segment in segments if segment.text.strip()]
     return "\n".join(lines)
 
@@ -555,6 +630,19 @@ def _update_run(run_dir: Path, **changes: Any) -> dict[str, Any]:
     run.update(changes)
     _write_json(run_dir / "run.json", run)
     return run
+
+
+def _import_ideas(items: list[dict[str, Any]]) -> None:
+    from backlot.ideas import add_idea
+
+    for item in items:
+        title = str(item.get("title") or item.get("url") or "").strip()
+        if not title:
+            continue
+        try:
+            add_idea(title, "", str(item.get("url") or ""))
+        except ValueError:
+            continue
 
 
 def _execute(run_id: str) -> None:
@@ -572,9 +660,9 @@ def _execute(run_id: str) -> None:
         elif strategy == "bilibili_popular":
             items = _collect_bilibili_popular()
         elif strategy == "bilibili_account":
-            items = _collect_bilibili_account(params.get("mid") or "", limit)
+            items = _collect_bilibili_account(params.get("account") or params.get("mid") or "", limit)
         elif strategy == "douyin_user":
-            items = _collect_douyin_user(params.get("url") or "", limit)
+            items = _collect_douyin_user(params.get("account") or params.get("url") or "", limit)
         elif strategy == "douyin_keyword":
             items = _collect_douyin_keyword(params.get("keyword") or "", limit)
         elif strategy == "douyin_hot":
@@ -583,7 +671,7 @@ def _execute(run_id: str) -> None:
             raw = params.get("urls") or ""
             items = _collect_urls(raw.splitlines() if isinstance(raw, str) else list(raw))
         else:
-            raise RuntimeError(f"未知策略：{strategy}")
+            raise RuntimeError(f"未知采集方式：{strategy}")
 
         if max_duration:
             items = [item for item in items if not item.get("duration") or item["duration"] <= max_duration]
@@ -595,11 +683,25 @@ def _execute(run_id: str) -> None:
             item.update({"index": index, "status": "pending", "error": item.get("error"), "transcript_chars": 0})
         _write_json(run_dir / "items.json", items)
         _update_run(run_dir, total=len(items), done=0, failed=0, current="准备转写")
-        _log(run_dir, f"采集到 {len(items)} 条视频")
+        unit = "条热榜词条" if strategy == "douyin_hot" else "条视频"
+        _log(run_dir, f"采集到 {len(items)} {unit}（请求上限 {limit} 条）")
+        _import_ideas(items)
 
         engine, model = _load_asr()
         _update_run(run_dir, asr=engine)
         _log(run_dir, f"语音识别引擎：{engine}")
+
+        sub_urls: dict[str, str] = {}
+        bvids = [str(it.get("id")) for it in items if str(it.get("id") or "").startswith("BV")]
+        if bvids:
+            try:
+                from backlot import browser
+
+                sub_urls = browser.bili_subtitle_urls(bvids)
+                hit = sum(1 for url in sub_urls.values() if url)
+                _log(run_dir, f"B站字幕：{hit}/{len(bvids)} 条可用")
+            except Exception as exc:
+                _log(run_dir, f"B站字幕不可用：{str(exc)[:120]}")
 
         done = failed = 0
         for item in items:
@@ -623,15 +725,35 @@ def _execute(run_id: str) -> None:
             item["status"] = "transcribing"
             _write_json(run_dir / "items.json", items)
             _update_run(run_dir, current=item.get("title") or item.get("url") or "")
-            _log(run_dir, f"下载音频：{item.get('title') or item.get('url')}")
             try:
-                target = run_dir / "audio" / f"{item['index']:02d}"
-                if item.get("video_src"):
-                    audio = _download_media(item["video_src"], target)
-                else:
-                    audio = _download_audio(item["url"], target)
-                _log(run_dir, f"转写：{item.get('title') or item.get('url')}")
-                used_engine, text = _transcribe(engine, model, audio)
+                text = ""
+                used_engine = ""
+                audio = None
+                bvid = str(item.get("id") or "")
+                if bvid.startswith("BV"):
+                    _log(run_dir, f"读取字幕：{item.get('title') or item.get('url')}")
+                    try:
+                        cues = _bili_subtitle_cues(bvid, sub_urls.get(bvid) or "")
+                    except Exception as exc:
+                        _log(run_dir, f"字幕不可用：{str(exc)[:120]}")
+                        cues = []
+                    if cues:
+                        text = "\n".join(cue["text"] for cue in cues)
+                        used_engine = "bilibili_subtitle"
+                        srt_path = run_dir / "transcripts" / f"{item['index']:02d}.srt"
+                        srt_path.parent.mkdir(parents=True, exist_ok=True)
+                        srt_path.write_text(_to_srt(cues), encoding="utf-8")
+                        item["srt_file"] = f"transcripts/{item['index']:02d}.srt"
+                        _log(run_dir, f"字幕命中：{len(text)} 字")
+                if not text.strip():
+                    _log(run_dir, f"下载音频：{item.get('title') or item.get('url')}")
+                    target = run_dir / "audio" / f"{item['index']:02d}"
+                    if item.get("video_src"):
+                        audio = _download_media(item["video_src"], target)
+                    else:
+                        audio = _download_audio(item["url"], target)
+                    _log(run_dir, f"转写：{item.get('title') or item.get('url')}")
+                    used_engine, text = _transcribe(engine, model, audio)
                 transcript_path = run_dir / "transcripts" / f"{item['index']:02d}.txt"
                 transcript_path.parent.mkdir(parents=True, exist_ok=True)
                 transcript_path.write_text(text, encoding="utf-8")
@@ -641,9 +763,10 @@ def _execute(run_id: str) -> None:
                     "transcript_file": f"transcripts/{item['index']:02d}.txt",
                     "asr": used_engine,
                 })
+                if audio is not None:
+                    item["media_file"] = audio.relative_to(run_dir).as_posix()
                 done += 1
                 _log(run_dir, f"完成：{len(text)} 字（{used_engine}）")
-                audio.unlink(missing_ok=True)
             except Exception as exc:  # one bad video must not kill the run
                 item.update({"status": "failed", "error": str(exc)[:300]})
                 failed += 1
@@ -665,21 +788,58 @@ def _execute(run_id: str) -> None:
         _log(run_dir, f"失败：{str(exc)[:200]}")
 
 
-def create_run(strategy: str, params: dict[str, Any]) -> dict[str, Any]:
-    spec = next((entry for entry in STRATEGIES if entry["id"] == strategy), None)
-    if spec is None:
-        raise ValueError(f"未知策略：{strategy}")
-    for field in spec["fields"]:
-        if field.get("required") and not str(params.get(field["name"]) or "").strip():
-            raise ValueError(f"{field['label']}不能为空")
+def create_run(
+    platform: str,
+    keyword: str = "",
+    account: str = "",
+    hot: bool = False,
+    urls: str = "",
+    limit: int = 10,
+    max_duration: int = 600,
+    expect: Optional[list[str]] = None,
+) -> dict[str, Any]:
+    platform = (platform or "").strip().lower()
+    if platform not in PLATFORMS:
+        raise ValueError("请选择平台")
+    keyword = (keyword or "").strip()
+    account = (account or "").strip()
+    urls = (urls or "").strip()
+    modes = [
+        name
+        for name, active in (
+            ("keyword", bool(keyword)),
+            ("account", bool(account)),
+            ("hot", bool(hot)),
+            ("urls", bool(urls)),
+        )
+        if active
+    ]
+    if not modes:
+        raise ValueError("请填写关键词、账号、链接，或勾选热榜")
+    if len(modes) > 1:
+        raise ValueError("关键词、账号、热榜、链接 只能填一个")
+    mode = modes[0]
+    strategy = _strategy_for(platform, mode)
+    params = {
+        "platform": "" if mode == "urls" else platform,
+        "keyword": keyword,
+        "account": account,
+        "hot": bool(hot),
+        "urls": urls,
+        "limit": max(1, int(limit or 10)),
+        "max_duration": max(0, int(max_duration or 0)),
+        "expect": expect or [],
+    }
 
-    run_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}"
+    run_id = _allocate_run_id()
     run_dir = _run_dir(run_id)
     run_dir.mkdir(parents=True, exist_ok=True)
     run = {
         "id": run_id,
         "strategy": strategy,
-        "label": spec["label"],
+        "platform": platform if mode != "urls" else "",
+        "mode": mode,
+        "label": MODES[mode] if mode == "urls" else f"{PLATFORMS[platform]} · {MODES[mode]}",
         "params": params,
         "status": "queued",
         "created_at": _now(),
@@ -717,7 +877,7 @@ def list_runs(limit: int = 20) -> list[dict[str, Any]]:
         if entry.is_dir():
             run = _read_json(entry / "run.json", None)
             if run:
-                runs.append(run)
+                runs.append(_decorate_run(run))
     runs.sort(key=lambda run: run.get("created_at") or "", reverse=True)
     return runs[:limit]
 
@@ -729,6 +889,7 @@ def get_run(run_id: str) -> Optional[dict[str, Any]]:
     run = _read_json(run_dir / "run.json", None)
     if not run:
         return None
+    _decorate_run(run)
     run["items"] = _read_json(run_dir / "items.json", [])
     return run
 
@@ -741,6 +902,29 @@ def get_transcript(run_id: str, index: int) -> Optional[str]:
         return path.read_text(encoding="utf-8")
     except OSError:
         return None
+
+
+def _item_file(run_id: str, index: int, field: str) -> Optional[Path]:
+    if "/" in run_id or "\\" in run_id:
+        return None
+    run_dir = _run_dir(run_id)
+    items = _read_json(run_dir / "items.json", [])
+    item = next((row for row in items if row.get("index") == index), None)
+    rel = (item or {}).get(field) or ""
+    if not rel:
+        return None
+    path = (run_dir / rel).resolve()
+    if run_dir.resolve() not in path.parents or not path.is_file():
+        return None
+    return path
+
+
+def get_srt(run_id: str, index: int) -> Optional[Path]:
+    return _item_file(run_id, index, "srt_file")
+
+
+def get_media(run_id: str, index: int) -> Optional[Path]:
+    return _item_file(run_id, index, "media_file")
 
 
 def cancel_run(run_id: str) -> bool:
