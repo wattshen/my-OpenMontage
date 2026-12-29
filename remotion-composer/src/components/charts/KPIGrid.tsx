@@ -5,6 +5,8 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
+import { kpiGridLayout } from "./kpiLayout";
+import { formatKpiValue } from "./format";
 
 interface Metric {
   label: string;
@@ -29,6 +31,11 @@ interface KPIGridProps {
   positiveColor?: string;
   negativeColor?: string;
   animationStyle?: KPIAnimationStyle;
+  /** Pixels to keep free at the bottom of the frame, e.g. for burned captions. */
+  bottomInset?: number;
+  /** Size of the area the grid fills. Hosts that place it in a smaller panel keep the default. */
+  frameWidth?: number;
+  frameHeight?: number;
 }
 
 export const KPIGrid: React.FC<KPIGridProps> = ({
@@ -43,36 +50,22 @@ export const KPIGrid: React.FC<KPIGridProps> = ({
   positiveColor = "#10B981",
   negativeColor = "#EF4444",
   animationStyle = "count-up",
+  bottomInset = 0,
+  frameWidth: width = 1920,
+  frameHeight: height = 1080,
 }) => {
   const frame = useCurrentFrame();
-  const { fps, durationInFrames, width, height } = useVideoConfig();
+  const { fps, durationInFrames } = useVideoConfig();
   const vertical = height > width;
-  const canvasW = vertical ? 1080 : 1920;
-  const canvasH = vertical ? 1920 : 1080;
 
-  const cols = vertical
-    ? Math.min(2, metrics.length)
-    : Math.min(columns, metrics.length);
-  const rows = Math.ceil(metrics.length / cols);
-
-  // Grid layout constants
-  const gridPadding = vertical ? 60 : 100;
-  const cardGap = 28;
-  const titleHeight = vertical ? 220 : title ? 120 : 0;
-  const gridTop = vertical ? 260 : 80 + titleHeight;
-  const gridWidth = canvasW - gridPadding * 2;
-  const gridHeight = canvasH - gridTop - 80;
-  const cardWidth = (gridWidth - cardGap * (cols - 1)) / cols;
-  const cardHeight = Math.min(
-    (gridHeight - cardGap * (rows - 1)) / rows,
-    vertical ? 560 : 320
-  );
-
-  // Center grid vertically
-  const totalGridHeight = rows * cardHeight + (rows - 1) * cardGap;
-  const gridTopOffset = vertical
-    ? gridTop
-    : gridTop + (gridHeight - totalGridHeight) / 2;
+  const { cardWidth, cardHeight, cards } = kpiGridLayout({
+    count: metrics.length,
+    columns,
+    hasTitle: Boolean(title),
+    width,
+    height,
+    bottomInset,
+  });
 
   // Fade out near end
   const fadeOut = interpolate(
@@ -114,10 +107,7 @@ export const KPIGrid: React.FC<KPIGridProps> = ({
 
       {/* Cards */}
       {metrics.map((metric, idx) => {
-        const col = idx % cols;
-        const row = Math.floor(idx / cols);
-        const left = gridPadding + col * (cardWidth + cardGap);
-        const top = gridTopOffset + row * (cardHeight + cardGap);
+        const { left, top } = cards[idx];
         const accentColor = colors[idx % colors.length];
 
         const staggerDelay =
@@ -282,8 +272,7 @@ const KPICardContent: React.FC<KPICardContentProps> = ({
           config: { damping: 18, stiffness: 60 },
         });
 
-  const displayValue = Math.round(metric.value * countProgress);
-  const formattedValue = formatDisplayValue(displayValue, metric.value);
+  const formattedValue = formatKpiValue(metric.value, countProgress);
 
   // Change indicator animation
   const changeOpacity = interpolate(
@@ -360,16 +349,3 @@ const KPICardContent: React.FC<KPICardContentProps> = ({
     </>
   );
 };
-
-/**
- * Format the animated counter value to match the scale of the target value.
- */
-function formatDisplayValue(current: number, target: number): string {
-  if (target >= 1_000_000) {
-    return `${(current / 1_000_000).toFixed(1)}M`;
-  }
-  if (target >= 1_000) {
-    return `${(current / 1_000).toFixed(1)}K`;
-  }
-  return String(current);
-}
